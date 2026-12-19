@@ -109,6 +109,8 @@ export interface ScmPanelState {
   /** The project's name, for the panel's title */
   project: string | null
   side: 'left' | 'right'
+  /** The window's sidebar; otherwise a panel floating over the canvas */
+  docked: boolean
   /** The window's traffic lights are in the panel's header (a Mac, docked on the left) */
   trafficLights: boolean
   /** The tab row shows beside the panel: its header is as tall */

@@ -1,11 +1,23 @@
 import { dialog, Menu, type MenuItemConstructorOptions, WebContentsView } from 'electron'
 import { ICON_THEMES, type IconThemeId } from '../shared/icon-theme'
 import { Events } from '../shared/ipc'
-import { TOOLBAR_HEIGHT } from '../shared/layout'
+import { PANEL_SHADOW_MARGIN, TAB_ROW_HEIGHT, TOOLBAR_HEIGHT } from '../shared/layout'
+import { SPRINGS, type SpringConfig } from '../shared/motion'
 import { IS_MAC } from '../shared/platform'
 import type { ScmPanelState, ScmState } from '../shared/source-control'
-import type { Point } from '../shared/types'
-import { getPrefs, setPrefs } from './prefs'
+import type { ChatGrab, PanelCorner, PanelEdge, Point, Rect } from '../shared/types'
+import {
+  type Anchor,
+  anchorFor,
+  cornerPoint,
+  landingCorner,
+  maxFloatingSize,
+  PANEL_MARGIN,
+  placeFloatingRect,
+} from './chat-presentation'
+import { dockTarget, existingDockTarget } from './dock-target'
+import { Flight, prefersReducedMotion } from './panel-flight'
+import { type ChatSize, getPrefs, setPrefs } from './prefs'
 import type { ProjectResources } from './project-resources'
 import { guardAppContents, loadRenderer, PRELOAD } from './renderer'
 import { getShellEnv } from './shell-env'
@@ -19,6 +31,19 @@ const MIN_WIDTH = 240
 const MAX_SHARE = 0.5
 /** How often git is read while the panel is in sight in the focused window */
 const POLL_MS = 3000
+/** The floating panel's smallest */
+const FLOAT_MIN = { width: 260, height: 300 }
+/** Let go faster than this (px/s), it's thrown: a livelier spring to its corner */
+const THROW_SPEED = 500
+const MAX_THROW_SPEED = 8000
+/** Pressed on the sidebar's header and pulled this far, it comes off; any less is a click. */
+const PULL_SLOP = 10
+/** Let go with the pointer this close to the window's edge, the panel docks there. */
+const DOCK_ZONE = 56
+/** Once the target shows, it stays until the pointer is this much further from the edge. */
+const DOCK_ZONE_HOLD = 24
+/** The floating panel's header (PanelHeader's h-9) */
+const FLOATING_HEADER = 36
 
 /** What the source control panel needs from its tab. */
 export interface SourceControlOwner {
@@ -39,7 +64,20 @@ export interface SourceControlOwner {
 export class SourceControlPanel {
   readonly view: WebContentsView
   private width = getPrefs().scmSidebarWidth
-  private resizing = false
+  private resizing: 'docked' | 'floating' | null = null
+  /** The window's sidebar; otherwise it floats over the canvas, like the chat's panel */
+  private docked = getPrefs().scmSidebar
+  /** Floating, where it sits: by one of its corners, from the canvas's same corner */
+  private anchor: Anchor = { ...getPrefs().scmCorner, dx: PANEL_MARGIN, dy: PANEL_MARGIN }
+  private size: ChatSize = getPrefs().scmSize
+  /** Thrown, its anchored corner on its way to rest */
+  private flight: Flight | null = null
+  /** The pointer has the floating panel: where it is, and where the anchored corner is from it */
+  private dragging: { pointer: Point; grab: Point } | null = null
+  /** Pressed on the sidebar's header, where, and where the pointer is: not yet pulled off */
+  private pull: { from: Point; pointer: Point } | null = null
+  /** Let go now, it docks: the target shows at its edge */
+  private dropping = false
   private poll: NodeJS.Timeout | null = null
   /** The opening whose SourceControl the page hears, and how to stop hearing it */
   private watching: { scm: SourceControl; off: () => void } | null = null
@@ -120,22 +158,286 @@ export class SourceControlPanel {
   /** Places the view and tells the chrome how much room it takes; the active tab only. */
   layout() {
     const shown = this.shown
-    const width = shown ? this.dockedWidth() : 0
+    const docked = shown && this.docked
+    const width = docked ? this.dockedWidth() : 0
     const side = this.side()
     if (width !== this.tab.state.scmWidth || side !== this.tab.state.scmSide)
       this.tab.patch({ scmWidth: width, scmSide: side })
     this.watch(shown)
     if (this.tab.disposed || !this.tab.host.isActive(this.tab)) return
+    if (!shown || docked) {
+      // Hidden or docked under the pointer: nothing follows it now. A press on the sidebar's
+      // header (`pull`) waits on.
+      this.dragging = null
+      if (this.dropping && !this.pull) this.showDrop(false)
+      this.stopFlight()
+    }
     this.view.setVisible(shown && !this.tab.host.sheetShown)
     if (!shown) return
     const [contentWidth, contentHeight] = this.tab.host.win.getContentSize()
-    this.view.setBounds({
-      x: side === 'left' ? 0 : contentWidth - width,
-      y: 0,
-      width,
-      height: Math.max(0, contentHeight),
-    })
+    this.view.setBounds(
+      docked
+        ? {
+            x: side === 'left' ? 0 : contentWidth - width,
+            y: 0,
+            width,
+            height: Math.max(0, contentHeight),
+          }
+        : this.floatingBounds(),
+    )
     this.send()
+  }
+
+  /** The sidebar floats, or the floating panel docks: its header's button. */
+  toggleDock() {
+    if (!this.shown) return
+    if (this.docked) this.anchor = { ...getPrefs().scmCorner, dx: PANEL_MARGIN, dy: PANEL_MARGIN }
+    this.setDocked(!this.docked)
+  }
+
+  private setDocked(docked: boolean) {
+    this.docked = docked
+    setPrefs({ scmSidebar: docked })
+    if (!docked) this.raise()
+    this.tab.layout()
+  }
+
+  /** Floating, over the chat's floating panel too: the one last pressed is on top. */
+  private raise() {
+    if (this.docked || !this.tab.host.isActive(this.tab)) return
+    const { contentView } = this.tab.host.win
+    const children = contentView.children
+    if (children.at(-1) !== this.view) contentView.addChildView(this.view)
+  }
+
+  /** The canvas the floating panel is anchored in: below the chrome, beside any sidebar */
+  private anchorArea(contentWidth: number, contentHeight: number): Rect {
+    const { canvas, chromeHeight } = this.tab.host
+    if (canvas.width > 0 && canvas.height > 0) return canvas
+    return { x: 0, y: chromeHeight, width: contentWidth, height: contentHeight - chromeHeight }
+  }
+
+  private floatingSize(contentWidth: number, area: Rect): ChatSize {
+    const max = maxFloatingSize(contentWidth, area, FLOAT_MIN.height)
+    return {
+      width: Math.round(clamp(this.size.width, Math.min(FLOAT_MIN.width, max.width), max.width)),
+      height: Math.round(
+        clamp(this.size.height, Math.min(FLOAT_MIN.height, max.height), max.height),
+      ),
+    }
+  }
+
+  /**
+   * The floating panel where it's drawn: under the pointer, flying, or at its anchor; `atRest`,
+   * where it comes to rest.
+   */
+  private floatingRect(atRest = false): Rect {
+    const [contentWidth, contentHeight] = this.tab.host.win.getContentSize()
+    const area = this.anchorArea(contentWidth, contentHeight)
+    const size = this.floatingSize(contentWidth, area)
+    const drag = atRest ? null : this.dragging
+    const dragged = drag && { x: drag.pointer.x - drag.grab.x, y: drag.pointer.y - drag.grab.y }
+    const point = dragged || (!atRest && this.flight?.point) || null
+    return placeFloatingRect({
+      size,
+      area,
+      anchor: this.anchor,
+      point,
+      contentWidth,
+      // Held, it stays under the pointer even over the toolbar; let go, it comes back below it.
+      highest: dragged ? 0 : this.tab.host.chromeHeight,
+      bottom: (dragged ? contentHeight : area.y + area.height) - size.height,
+    })
+  }
+
+  /** The view: the panel, and a transparent margin around it for its shadow. */
+  private floatingBounds(): Rect {
+    const { x, y, width, height } = this.floatingRect()
+    return {
+      x: x - PANEL_SHADOW_MARGIN,
+      y: y - PANEL_SHADOW_MARGIN,
+      width: width + PANEL_SHADOW_MARGIN * 2,
+      height: height + PANEL_SHADOW_MARGIN * 2,
+    }
+  }
+
+  private pointerAt(at: { screenX: number; screenY: number }): Point {
+    const content = this.tab.host.win.getContentBounds()
+    return { x: at.screenX - content.x, y: at.screenY - content.y }
+  }
+
+  /**
+   * A press on the header. Floating, a flight is caught where it is and the panel follows the
+   * pointer from there; the sidebar waits to be pulled off (`drag`).
+   */
+  grab(at: ChatGrab) {
+    if (!this.shown) return
+    const pointer = this.pointerAt(at)
+    this.pull = null
+    if (this.docked) {
+      this.pull = { from: pointer, pointer }
+      this.readyDockTarget()
+      return
+    }
+    this.raise()
+    const rect = this.holdFlight() ?? this.floatingRect()
+    const corner = cornerPoint(rect, this.anchor)
+    this.dragging = { pointer, grab: { x: pointer.x - corner.x, y: pointer.y - corner.y } }
+    this.readyDockTarget()
+  }
+
+  drag(dx: number, dy: number) {
+    const pull = this.pull
+    if (pull) {
+      pull.pointer = { x: pull.pointer.x + dx, y: pull.pointer.y + dy }
+      if (Math.hypot(pull.pointer.x - pull.from.x, pull.pointer.y - pull.from.y) < PULL_SLOP) return
+      this.pull = null
+      if (this.docked && this.shown) this.pullOff(pull.from, pull.pointer)
+      return
+    }
+    const drag = this.dragging
+    if (!drag || !this.shown || this.docked) return
+    drag.pointer = { x: drag.pointer.x + dx, y: drag.pointer.y + dy }
+    this.followPointer()
+  }
+
+  /** The panel where the pointer has it, and its target if letting go there docks it. */
+  private followPointer() {
+    const [contentWidth, contentHeight] = this.tab.host.win.getContentSize()
+    const rect = this.floatingRect()
+    this.anchor = anchorFor(rect, this.anchorArea(contentWidth, contentHeight), this.anchor)
+    const pointer = this.dragging?.pointer
+    this.showDrop(!!pointer && this.dropsAt(pointer, contentWidth))
+    this.layout()
+  }
+
+  /** The pointer is at the panel's edge (opposite the chat's), close enough to dock there. */
+  private dropsAt(pointer: Point, contentWidth: number) {
+    const reach = DOCK_ZONE + (this.dropping ? DOCK_ZONE_HOLD : 0)
+    return this.side() === 'left' ? pointer.x <= reach : pointer.x >= contentWidth - reach
+  }
+
+  /** Shows where it would dock, or nothing. */
+  private showDrop(on: boolean) {
+    this.dropping = on
+    const { win } = this.tab.host
+    if (!on || !this.tab.host.isActive(this.tab)) existingDockTarget(win)?.hide()
+    else dockTarget(win).show(this.sidebarRect(), this.view)
+  }
+
+  /** The window's dock target, made now so it's ready by the time the pointer reaches an edge. */
+  private readyDockTarget() {
+    if (this.tab.host.isActive(this.tab)) dockTarget(this.tab.host.win)
+  }
+
+  /** Where the sidebar goes: the window's full height at its edge. */
+  private sidebarRect(): Rect {
+    const [contentWidth, contentHeight] = this.tab.host.win.getContentSize()
+    const width = this.dockedWidth()
+    const x = this.side() === 'left' ? 0 : contentWidth - width
+    return { x, y: 0, width, height: contentHeight }
+  }
+
+  /**
+   * The sidebar pulled off by its header: it's the floating panel, under the pointer at the
+   * same place in its header as was pressed in the sidebar's, and the drag carries on as the
+   * panel's. The canvas widens into the room it leaves.
+   */
+  private pullOff(from: Point, pointer: Point) {
+    const [contentWidth, contentHeight] = this.tab.host.win.getContentSize()
+    const width = this.dockedWidth()
+    const left = this.side() === 'left'
+    const header = this.tab.host.chromeHeight > TOOLBAR_HEIGHT ? TAB_ROW_HEIGHT : TOOLBAR_HEIGHT
+    const area = this.anchorArea(contentWidth, contentHeight)
+    const size = this.floatingSize(contentWidth, area)
+    const across = clamp((from.x - (left ? 0 : contentWidth - width)) / width, 0, 1)
+    const down = clamp(from.y / header, 0, 1)
+    const rect = {
+      x: pointer.x - Math.round(across * size.width),
+      y: pointer.y - Math.round(down * FLOATING_HEADER),
+      ...size,
+    }
+    const corner: PanelCorner = {
+      x: rect.x + rect.width / 2 < contentWidth / 2 ? 'left' : 'right',
+      y: 'top',
+    }
+    this.anchor = anchorFor(rect, area, corner)
+    const at = cornerPoint(rect, corner)
+    this.dragging = { pointer, grab: { x: pointer.x - at.x, y: pointer.y - at.y } }
+    this.setDocked(false)
+    if (this.docked || !this.shown) {
+      this.dragging = null
+      return
+    }
+    this.followPointer()
+  }
+
+  /** Let go: at its edge it docks; anywhere else it's thrown into the corner it's heading for. */
+  endDrag(release: Point = { x: 0, y: 0 }) {
+    // Pressed on the sidebar's header without pulling it off: a click.
+    if (this.pull) {
+      this.pull = null
+      return
+    }
+    const drag = this.dragging
+    if (!drag || !this.shown || this.docked) {
+      this.dragging = null
+      if (this.dropping) this.showDrop(false)
+      return
+    }
+    const rect = this.floatingRect()
+    this.dragging = null
+    if (this.dropping) {
+      this.dropping = false
+      this.setDocked(true)
+      existingDockTarget(this.tab.host.win)?.hide()
+      return
+    }
+    const speed = Math.hypot(release.x, release.y)
+    const cap = speed > MAX_THROW_SPEED ? MAX_THROW_SPEED / speed : 1
+    const velocity = { x: release.x * cap, y: release.y * cap }
+    const [contentWidth, contentHeight] = this.tab.host.win.getContentSize()
+    const corner = landingCorner(rect, this.anchorArea(contentWidth, contentHeight), velocity)
+    this.anchor = { ...corner, dx: PANEL_MARGIN, dy: PANEL_MARGIN }
+    setPrefs({ scmCorner: corner })
+    this.fly(rect, velocity, speed > THROW_SPEED ? SPRINGS.thrown : SPRINGS.default)
+  }
+
+  private fly(from: Rect, velocity: Point, config: SpringConfig) {
+    this.stopFlight()
+    if (prefersReducedMotion() || !this.tab.host.isActive(this.tab) || !this.shown) {
+      this.layout()
+      return
+    }
+    const flight: Flight = new Flight({
+      frames: this.tab.host.win.webContents,
+      from: cornerPoint(from, this.anchor),
+      velocity,
+      config,
+      target: () => cornerPoint(this.floatingRect(true), this.anchor),
+      frame: () => this.layout(),
+      rest: () => {
+        if (this.flight === flight) this.flight = null
+        this.layout()
+      },
+    })
+    this.flight = flight
+    this.layout()
+  }
+
+  /** Catches a flight where it is: anchored there, so the panel stays put. */
+  private holdFlight(): Rect | null {
+    if (!this.flight) return null
+    const rect = this.floatingRect()
+    this.stopFlight()
+    const [contentWidth, contentHeight] = this.tab.host.win.getContentSize()
+    this.anchor = anchorFor(rect, this.anchorArea(contentWidth, contentHeight), this.anchor)
+    return rect
+  }
+
+  private stopFlight() {
+    this.flight?.stop()
+    this.flight = null
   }
 
   /** While it shows: hears this opening's SourceControl, and reads git every few seconds. */
@@ -171,8 +473,10 @@ export class SourceControlPanel {
       scm: this.watching?.scm.state ?? ({ kind: 'loading' } satisfies ScmState),
       project: state.project?.name ?? null,
       side,
+      docked: this.docked,
       trafficLights:
         IS_MAC &&
+        this.docked &&
         side === 'left' &&
         host.chromeHeight <= TOOLBAR_HEIGHT &&
         !host.win.isFullScreen(),
@@ -197,22 +501,64 @@ export class SourceControlPanel {
     return this.watching?.scm ?? null
   }
 
-  /** The edge toward the canvas, dragged by `dx`. */
-  resize(dx: number) {
+  /**
+   * One of its edges dragged: the sidebar's toward the canvas, or any edge or corner of the
+   * floating panel, kept inside the window and no smaller than its minimum.
+   */
+  resize(edge: PanelEdge, dx: number, dy: number) {
     if (!this.shown) return
-    const [contentWidth] = this.tab.host.win.getContentSize()
-    const grow = this.side() === 'left' ? dx : -dx
-    this.width = Math.round(
-      clamp(this.dockedWidth() + grow, MIN_WIDTH, Math.max(MIN_WIDTH, contentWidth * MAX_SHARE)),
-    )
-    this.resizing = true
-    this.tab.layout()
+    const [contentWidth, contentHeight] = this.tab.host.win.getContentSize()
+    if (this.docked) {
+      const left = this.side() === 'left'
+      if (edge !== (left ? 'right' : 'left')) return
+      const max = Math.max(MIN_WIDTH, contentWidth * MAX_SHARE)
+      this.width = Math.round(clamp(this.dockedWidth() + (left ? dx : -dx), MIN_WIDTH, max))
+      this.resizing = 'docked'
+      this.tab.layout()
+      return
+    }
+    this.holdFlight()
+    this.dragging = null
+    const area = this.anchorArea(contentWidth, contentHeight)
+    const max = maxFloatingSize(contentWidth, area, FLOAT_MIN.height)
+    const panel = this.floatingRect()
+    let left = panel.x
+    let top = panel.y
+    let right = panel.x + panel.width
+    let bottom = panel.y + panel.height
+    const [moveX, moveY] = [Math.round(dx), Math.round(dy)]
+    if (edge.includes('left')) {
+      left = clamp(left + moveX, Math.max(0, right - max.width), right - FLOAT_MIN.width)
+    } else if (edge.includes('right')) {
+      right = clamp(right + moveX, left + FLOAT_MIN.width, Math.min(contentWidth, left + max.width))
+    }
+    if (edge.startsWith('top')) {
+      const highest = Math.max(this.tab.host.chromeHeight, bottom - max.height)
+      top = clamp(top + moveY, highest, bottom - FLOAT_MIN.height)
+    } else if (edge.startsWith('bottom')) {
+      const lowest = Math.min(area.y + area.height, top + max.height)
+      bottom = clamp(bottom + moveY, top + FLOAT_MIN.height, lowest)
+    }
+    this.size = { width: right - left, height: bottom - top }
+    this.anchor = anchorFor({ x: left, y: top, ...this.size }, area, this.anchor)
+    this.resizing = 'floating'
+    this.layout()
   }
 
   endResize() {
-    if (!this.resizing) return
-    this.resizing = false
-    setPrefs({ scmSidebarWidth: this.width })
+    if (this.resizing === 'docked') setPrefs({ scmSidebarWidth: this.width })
+    else if (this.resizing === 'floating') {
+      setPrefs({ scmSize: this.size })
+      // Anchored by the corner it's nearest now, so it keeps its place as the window resizes.
+      const [contentWidth, contentHeight] = this.tab.host.win.getContentSize()
+      const rect = this.floatingRect()
+      const area = this.anchorArea(contentWidth, contentHeight)
+      this.anchor = anchorFor(rect, area, {
+        x: rect.x + rect.width / 2 < area.x + area.width / 2 ? 'left' : 'right',
+        y: rect.y + rect.height / 2 < area.y + area.height / 2 ? 'top' : 'bottom',
+      })
+    }
+    this.resizing = null
   }
 
   /** Asks the user, as a sheet on the window; true to go ahead. */
@@ -380,10 +726,18 @@ export class SourceControlPanel {
   }
 
   deactivate() {
+    this.dragging = null
+    this.pull = null
+    if (this.dropping) {
+      this.dropping = false
+      existingDockTarget(this.tab.host.win)?.hide(true)
+    }
+    this.flight?.finish()
     this.tab.host.win.contentView.removeChildView(this.view)
   }
 
   dispose() {
+    this.stopFlight()
     this.watching?.off()
     this.watching = null
     if (this.poll) clearInterval(this.poll)

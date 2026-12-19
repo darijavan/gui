@@ -1030,7 +1030,7 @@ export class ProjectTab implements ChatPanelOwner {
 
     if (active) {
       const { contentView } = this.host.win
-      const chatIndex = contentView.children.indexOf(this.chatView)
+      const chatIndex = this.panelsIndex()
       if (chatIndex === -1) {
         contentView.addChildView(this.preview)
         contentView.addChildView(this.picker.view)
@@ -1106,6 +1106,18 @@ export class ProjectTab implements ChatPanelOwner {
     const crashed = devServer.status === 'exited' && (devServer.exitCode !== 0 || !devServer.cameUp)
     const failed = this.resources.chat?.meta.status === 'error' || setup?.dependencies === 'failed'
     return crashed || failed ? 'error' : 'idle'
+  }
+
+  /**
+   * Where the window's panels (source control's and the chat's, either of which can float
+   * over the page) start among its views: the page goes under them. -1 with neither there.
+   */
+  private panelsIndex() {
+    const children = this.host.win.contentView.children
+    const at = [this.chatView, this.scmPanel.view]
+      .map((view) => children.indexOf(view))
+      .filter((index) => index !== -1)
+    return at.length ? Math.min(...at) : -1
   }
 
   /** Puts the tab's views in its window, over the chrome, and lays them out. */
@@ -4424,7 +4436,7 @@ export class ProjectTab implements ChatPanelOwner {
     this.picker.endGuide()
     if (this.host.isActive(this)) {
       const { contentView } = this.host.win
-      const chat = contentView.children.indexOf(this.chatView)
+      const chat = this.panelsIndex()
       contentView.addChildView(website.view, chat === -1 ? undefined : chat)
       contentView.addChildView(website.picker.view, chat === -1 ? undefined : chat + 1)
     }

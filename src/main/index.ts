@@ -1662,8 +1662,16 @@ function registerIpc() {
   onScm(Send.scmDismissError, (panel) => panel.scm?.dismissError())
   onScm(Send.scmTrust, (panel) => void panel.trust())
   onScm(Send.scmMoreMenu, (panel, at) => isPoint(at) && panel.moreMenu(at))
-  onScm(Send.scmResize, (panel, dx) => isNumber(dx) && panel.resize(dx))
+  onScm(Send.scmResize, (panel, edge, dx, dy) => {
+    if (isPanelEdge(edge) && isNumber(dx) && isNumber(dy)) panel.resize(edge, dx, dy)
+  })
   onScm(Send.scmEndResize, (panel) => panel.endResize())
+  onScm(Send.scmGrab, (panel, at) => isChatGrab(at) && panel.grab(at))
+  onScm(Send.scmDrag, (panel, dx, dy) => isNumber(dx) && isNumber(dy) && panel.drag(dx, dy))
+  onScm(Send.scmEndDrag, (panel, velocity) =>
+    panel.endDrag(isPoint(velocity) ? velocity : undefined),
+  )
+  onScm(Send.scmToggleDock, (panel) => panel.toggleDock())
   const scmPanelFor = (event: IpcMainInvokeEvent) => {
     const tab = tabFor(event)
     return tab?.ownsSourceControl(event.sender) ? tab.scmPanel : null

@@ -41,6 +41,12 @@ export interface Prefs {
   scmSidebarWidth: number
   /** Source control lists changed files in their folders, or as one list */
   scmView: 'tree' | 'list'
+  /** Source control is the window's sidebar rather than a floating panel */
+  scmSidebar: boolean
+  /** The floating source control panel's size; windows clamp it to fit */
+  scmSize: ChatSize
+  /** The canvas corner the floating source control panel was last dropped in */
+  scmCorner: PanelCorner
   /** The icons source control draws beside files and folders */
   scmIcons: IconThemeId
   /** The drawer's terminal area, as tall as the user dragged it; windows clamp it to fit */
@@ -112,6 +118,9 @@ const DEFAULTS: Prefs = {
   chatSidebarWidth: 380,
   scmSidebarWidth: 300,
   scmView: 'tree',
+  scmSidebar: true,
+  scmSize: { width: 320, height: 520 },
+  scmCorner: { x: 'right', y: 'top' },
   scmIcons: 'material',
   drawerHeight: DRAWER_HEIGHT.default,
   chatCorner: { x: 'left', y: 'bottom' },
@@ -258,6 +267,11 @@ function chatSize(value: unknown): ChatSize {
   }
 }
 
+function panelSize(value: unknown, fallback: ChatSize): ChatSize {
+  const size = value && typeof value === 'object' ? (value as Record<string, unknown>) : {}
+  return { width: length(size.width, fallback.width), height: length(size.height, fallback.height) }
+}
+
 function panelCorner(value: unknown, fallback: PanelCorner): PanelCorner {
   const corner = value && typeof value === 'object' ? (value as Record<string, unknown>) : {}
   return {
@@ -279,6 +293,9 @@ export function getPrefs(): Prefs {
       chatSidebarWidth: length(parsed.chatSidebarWidth, DEFAULTS.chatSidebarWidth),
       scmSidebarWidth: length(parsed.scmSidebarWidth, DEFAULTS.scmSidebarWidth),
       scmView: parsed.scmView === 'list' ? 'list' : DEFAULTS.scmView,
+      scmSidebar: typeof parsed.scmSidebar === 'boolean' ? parsed.scmSidebar : DEFAULTS.scmSidebar,
+      scmSize: panelSize(parsed.scmSize, DEFAULTS.scmSize),
+      scmCorner: panelCorner(parsed.scmCorner, DEFAULTS.scmCorner),
       scmIcons: isIconThemeId(parsed.scmIcons) ? parsed.scmIcons : DEFAULTS.scmIcons,
       drawerHeight: length(parsed.drawerHeight, DEFAULTS.drawerHeight),
       chatCorner: panelCorner(parsed.chatCorner, DEFAULTS.chatCorner),

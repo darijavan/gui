@@ -301,6 +301,10 @@ export const Send = {
   scmMoreMenu: 'scm:more-menu',
   scmResize: 'scm:resize',
   scmEndResize: 'scm:resize-end',
+  scmGrab: 'scm:grab',
+  scmDrag: 'scm:drag',
+  scmEndDrag: 'scm:drag-end',
+  scmToggleDock: 'scm:toggle-dock',
 } as const
 
 /** The most a single `writeTerminal` carries; the drawer sends longer pastes in pieces. */
@@ -764,9 +768,16 @@ export interface GuiApi {
   scmTrust(): void
   /** The panel's "…" menu at `at` in the page */
   scmMoreMenu(at: Point): void
-  /** Its edge toward the canvas, dragged by `dx` */
-  scmResize(dx: number): void
+  /** One of its edges dragged: the sidebar's toward the canvas, or any of the floating panel's */
+  scmResize(edge: PanelEdge, dx: number, dy: number): void
   scmEndResize(): void
+  /** A press on its header: the floating panel follows the pointer, the sidebar waits to be pulled off */
+  scmGrab(at: ChatGrab): void
+  scmDrag(dx: number, dy: number): void
+  /** Let go, at `velocity` (px/s): thrown to a corner, or docked at the window's edge */
+  scmEndDrag(velocity: Point): void
+  /** The sidebar floats, or the floating panel docks */
+  scmToggleDock(): void
   /** Remembers how tall the user made the drawer's terminal area (`WindowState.drawerHeight`) */
   setDrawerHeight(height: number): void
   /** The keyboard to the preview: the drawer hid while it had it, so it isn't left nowhere */

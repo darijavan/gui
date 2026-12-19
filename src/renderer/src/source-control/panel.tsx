@@ -7,7 +7,12 @@ import {
   useRef,
   useState,
 } from 'react'
-import { TAB_ROW_HEIGHT, TOOLBAR_HEIGHT, TRAFFIC_LIGHTS_INSET } from '../../../shared/layout'
+import {
+  PANEL_SHADOW_MARGIN,
+  TAB_ROW_HEIGHT,
+  TOOLBAR_HEIGHT,
+  TRAFFIC_LIGHTS_INSET,
+} from '../../../shared/layout'
 import { IS_MAC } from '../../../shared/platform'
 import { acceleratorKeys, commandKeyPressed } from '../../../shared/shortcuts'
 import {
@@ -22,6 +27,7 @@ import {
   type ScmState,
   type ScmTreeNode,
 } from '../../../shared/source-control'
+import { PANEL_EDGES, type PanelEdge } from '../../../shared/types'
 import { gui } from '../lib/api'
 import { cn } from '../lib/cn'
 import { Input, Textarea } from '../lib/field'
@@ -35,11 +41,14 @@ import {
   Ellipsis,
   GitBranch,
   Minus,
+  PanelLeft,
+  PictureInPicture2,
   Plus,
   RefreshCw,
   Undo2,
   X,
 } from '../lib/icons'
+import { CORNER_CLASS, DOCKED_CLASS, EDGE_CLASS, RESIZE_STEP } from '../lib/panel-edges'
 import { trackDrag } from '../lib/pointer-drag'
 import { PanelHeader } from '../lib/surface'
 import { useWindowTooltips } from '../lib/tooltips'
@@ -71,37 +80,79 @@ export function SourceControlPanel() {
   }, [])
 
   const side = panel?.side ?? 'right'
-  return (
-    <div
-      className={cn(
-        'group/scm absolute inset-0 flex flex-col border-line-strong bg-raised text-body text-fg',
-        side === 'left' ? 'border-r-hairline' : 'border-l-hairline',
-      )}
-    >
-      <ResizeHandle side={side} />
-      <Header panel={panel} />
+  const docked = panel?.docked ?? true
+  const content = (
+    <>
+      <Header panel={panel} docked={docked} />
       <div className="min-h-0 flex-1 overflow-y-auto">
         <IconThemeContext.Provider value={panel?.icons ?? 'material'}>
           {panel ? <Body scm={panel.scm} view={panel.view} /> : <Loading />}
         </IconThemeContext.Provider>
       </div>
+    </>
+  )
+  if (docked)
+    return (
+      <div
+        className={cn(
+          'group/scm absolute inset-0 flex flex-col border-line-strong bg-raised text-body text-fg',
+          side === 'left' ? 'border-r-hairline' : 'border-l-hairline',
+        )}
+      >
+        <ResizeHandle edge={side === 'left' ? 'right' : 'left'} docked />
+        {content}
+      </div>
+    )
+  // Floating, the view has a transparent margin around the card for its shadow. The strong
+  // hairline is the chat's: the card floats over whatever page the preview shows.
+  return (
+    <div className="absolute" style={{ inset: PANEL_SHADOW_MARGIN }}>
+      <div className="group/scm absolute inset-0 flex flex-col overflow-hidden rounded-xl border border-line-strong bg-raised text-body text-fg shadow-panel">
+        {content}
+      </div>
+      {PANEL_EDGES.map((edge) => (
+        <ResizeHandle key={edge} edge={edge} />
+      ))}
     </div>
   )
 }
 
-function Header({ panel }: { panel: ScmPanelState | null }) {
+/**
+ * Dragging the header moves the floating panel; letting go throws it into a corner, or at
+ * the window's edge docks it there. The sidebar's header, pulled a little, comes off as the
+ * floating panel and drags on as it (main decides, `grab`); just pressed, it's a click.
+ */
+function onDragStart(event: ReactPointerEvent<HTMLElement>) {
+  if (event.button !== 0 || (event.target as HTMLElement).closest('button, input')) return
+  const { screenX, screenY, clientX, clientY } = event
+  gui.scmGrab({ screenX, screenY, clientX, clientY })
+  trackDrag(
+    event,
+    (dx, dy) => gui.scmDrag(dx, dy),
+    (velocity) => gui.scmEndDrag(velocity),
+  )
+}
+
+function Header({ panel, docked }: { panel: ScmPanelState | null; docked: boolean }) {
   const repo = panel?.scm.kind === 'repo' ? panel.scm : null
   const [naming, setNaming] = useState(false)
   return (
     <>
       <PanelHeader
-        className="drag"
-        style={{
-          height: panel?.tabRow ? TAB_ROW_HEIGHT : TOOLBAR_HEIGHT,
-          paddingLeft: panel?.trafficLights ? TRAFFIC_LIGHTS_INSET : undefined,
-        }}
+        onPointerDown={onDragStart}
+        className="cursor-grab active:cursor-grabbing"
+        // Docked, it's level with the window's title bar: as tall as the toolbar, or the tab
+        // row beside it, with the traffic lights at its start on a Mac.
+        style={
+          docked
+            ? {
+                height: panel?.tabRow ? TAB_ROW_HEIGHT : TOOLBAR_HEIGHT,
+                paddingLeft: panel?.trafficLights ? TRAFFIC_LIGHTS_INSET : undefined,
+              }
+            : undefined
+        }
         actions={
-          <span className="no-drag flex items-center gap-0.5">
+          <span className="flex cursor-default items-center gap-0.5">
             {repo && (
               <>
                 <IconButton
@@ -125,6 +176,14 @@ function Header({ panel }: { panel: ScmPanelState | null }) {
                 />
               </>
             )}
+            <IconButton
+              className={TIGHT_HIT_AREA}
+              size="sm"
+              label={docked ? 'Show as floating panel' : 'Show as sidebar'}
+              // What it turns the panel into: a floating panel, or the sidebar.
+              icon={docked ? PictureInPicture2 : PanelLeft}
+              onClick={() => gui.scmToggleDock()}
+            />
             <IconButton
               className={TIGHT_HIT_AREA}
               size="sm"
@@ -739,40 +798,55 @@ function lineTone(line: string): string {
   return 'text-muted'
 }
 
-const RESIZE_STEP = 16
-
-/** The sidebar's edge toward the canvas, which resizes it, by pointer or arrow keys. */
-function ResizeHandle({ side }: { side: 'left' | 'right' }) {
+/**
+ * An invisible handle that resizes the panel; main keeps it inside the window. The sidebar's
+ * edge toward the canvas, and the floating panel's left and top edges, are also separators the
+ * keyboard reaches, whose arrow keys resize it; the rest are for the pointer.
+ */
+function ResizeHandle({ edge, docked = false }: { edge: PanelEdge; docked?: boolean }) {
+  const keyboard = docked || edge === 'left' || edge === 'top'
+  const sideways = edge === 'left' || edge === 'right'
   const onPointerDown = (event: ReactPointerEvent<HTMLElement>) => {
     if (event.button !== 0) return
+    // No text selection or focus change while dragging.
     event.preventDefault()
     trackDrag(
       event,
-      (dx) => gui.scmResize(dx),
+      (dx, dy) => gui.scmResize(edge, dx, dy),
       () => gui.scmEndResize(),
     )
   }
   const onKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
-    const dx =
-      event.key === 'ArrowLeft' ? -RESIZE_STEP : event.key === 'ArrowRight' ? RESIZE_STEP : 0
-    if (!dx) return
+    const moves: Record<string, [number, number]> = sideways
+      ? { ArrowLeft: [-RESIZE_STEP, 0], ArrowRight: [RESIZE_STEP, 0] }
+      : { ArrowUp: [0, -RESIZE_STEP], ArrowDown: [0, RESIZE_STEP] }
+    const move = moves[event.key]
+    if (!move) return
     event.preventDefault()
-    gui.scmResize(dx)
+    gui.scmResize(edge, ...move)
   }
   return (
     // biome-ignore lint/a11y/useSemanticElements: an <hr> can't hold the keyboard to resize.
     <div
       role="separator"
-      tabIndex={0}
-      aria-label="Resize source control"
-      aria-orientation="vertical"
-      aria-valuenow={Math.round(window.innerWidth)}
-      onKeyDown={onKeyDown}
-      onKeyUp={() => gui.scmEndResize()}
+      tabIndex={keyboard ? 0 : undefined}
+      aria-hidden={keyboard ? undefined : true}
+      aria-label={keyboard ? 'Resize source control' : undefined}
+      aria-orientation={keyboard ? (sideways ? 'vertical' : 'horizontal') : undefined}
+      aria-valuenow={
+        keyboard ? Math.round(sideways ? window.innerWidth : window.innerHeight) : undefined
+      }
+      onKeyDown={keyboard ? onKeyDown : undefined}
+      onKeyUp={keyboard ? () => gui.scmEndResize() : undefined}
       onPointerDown={onPointerDown}
       className={cn(
-        'absolute inset-y-0 z-sticky w-1.5 cursor-ew-resize outline-none after:absolute after:inset-y-0 after:w-px after:bg-muted after:opacity-0 after:transition-opacity hover:after:opacity-70 focus-visible:after:opacity-100',
-        side === 'left' ? 'right-0 after:right-0' : 'left-0 after:left-0',
+        'absolute z-sticky outline-none after:absolute after:opacity-0 after:transition-opacity hover:after:opacity-70 focus-visible:after:opacity-100',
+        docked
+          ? edge === 'left'
+            ? DOCKED_CLASS.replaceAll('right-0', 'left-0')
+            : DOCKED_CLASS
+          : EDGE_CLASS[edge],
+        edge.includes('-') ? CORNER_CLASS : 'after:bg-muted',
       )}
     />
   )
