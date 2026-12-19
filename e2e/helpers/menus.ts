@@ -30,6 +30,18 @@ export function chooseFromButtonMenu(app: ElectronApplication, button: Locator, 
   return chooseFromMenu(app, label, 'the menu', () => button.click())
 }
 
+/**
+ * Chooses `label` from the native menu that `open` brings up (a right-click), as the user
+ * would. Returns what the menu offered.
+ */
+export function chooseFromMenuOpenedBy(
+  app: ElectronApplication,
+  label: string,
+  open: () => Promise<void>,
+) {
+  return chooseFromMenu(app, label, 'the menu', open)
+}
+
 async function chooseFromMenu(
   app: ElectronApplication,
   label: string,

@@ -3,6 +3,8 @@ import { GRAPH_PAGE, MAX_GRAPH_COMMITS } from '../../../shared/bounded'
 import {
   type GraphCommit,
   type GraphLog,
+  type GraphMenuTarget,
+  type GraphPrompt,
   type GraphQuery,
   type GraphRef,
   type GraphWindowState,
@@ -17,6 +19,7 @@ import { gui } from '../lib/api'
 import { cn } from '../lib/cn'
 import { Input } from '../lib/field'
 import { ChevronDown, ChevronUp, CloudDownload, RefreshCw, Search, X } from '../lib/icons'
+import { Banner } from '../lib/surface'
 import { useWindowTooltips } from '../lib/tooltips'
 import { Button, IconButton, Spinner, Switch } from '../lib/ui'
 import { IconThemeContext } from '../source-control/file-icon'
@@ -24,9 +27,13 @@ import { BranchFilter } from './branch-filter'
 import { Details } from './details'
 import { formatDate } from './format'
 import { GraphCell, graphWidth, ROW_HEIGHT } from './graph-cell'
+import { PromptDialog } from './prompt'
 import { RefLabel } from './ref-label'
 
 type Repo = Extract<ScmState, { kind: 'repo' }>
+
+/** Opens main's menu for a commit or a branch or tag, where the pointer is. */
+export type OpenMenu = (target: GraphMenuTarget, event: React.MouseEvent<HTMLElement>) => void
 
 /** The graph column never takes more than this; past it the lanes are cut off */
 const MAX_GRAPH_WIDTH = 360
@@ -163,6 +170,22 @@ export function GitGraph() {
     setFound((at) => (Math.min(at, matches.length - 1) + by + matches.length) % matches.length)
   }
 
+  const [prompt, setPrompt] = useState<GraphPrompt | null>(null)
+  /** Main's menu for what was right-clicked; a choice that needs a name comes back to ask. */
+  const openMenu: OpenMenu = (target, event) => {
+    event.preventDefault()
+    event.stopPropagation()
+    // From the keyboard (the menu key, ⇧F10) there's no pointer: under what has the focus.
+    const box = event.currentTarget.getBoundingClientRect()
+    const keyboard = event.clientX === 0 && event.clientY === 0
+    const at = keyboard
+      ? { x: Math.round(box.left + 8), y: Math.round(box.bottom) }
+      : { x: event.clientX, y: event.clientY }
+    void gui.graphMenu(target, at).then((next) => {
+      if (next) setPrompt(next)
+    })
+  }
+
   const select = (hash: string | null) => {
     setSelected(hash)
     const index = hash ? rows.findIndex((row) => row.hash === hash) : -1
@@ -280,6 +303,8 @@ export function GitGraph() {
             </div>
           )}
         </header>
+        {repo && <Banners repo={repo} />}
+        {prompt && <PromptDialog prompt={prompt} onClose={() => setPrompt(null)} />}
 
         {!win || (isRepo && !log && !failed) ? (
           <Centered>
@@ -324,6 +349,7 @@ export function GitGraph() {
               current={current}
               onSelect={(hash) => select(hash === selected ? null : hash)}
               onKeyDown={onTableKey}
+              onMenu={openMenu}
               footer={
                 log?.more ? (
                   <div className="flex justify-center py-3">
@@ -361,6 +387,7 @@ export function GitGraph() {
                   )
                 }
                 onSelect={(hash) => select(hash)}
+                onMenu={openMenu}
                 listed={(hash) => rows.some((row) => row.hash === hash)}
                 onClose={() => setSelected(null)}
               />
@@ -401,6 +428,7 @@ function Table({
   current,
   onSelect,
   onKeyDown,
+  onMenu,
   footer,
 }: {
   tableRef: React.RefObject<HTMLDivElement | null>
@@ -415,6 +443,7 @@ function Table({
   current: number | undefined
   onSelect: (hash: string) => void
   onKeyDown: (event: React.KeyboardEvent) => void
+  onMenu: OpenMenu
   footer: React.ReactNode
 }) {
   const [view, setView] = useState({ top: 0, height: 800 })
@@ -451,6 +480,10 @@ function Table({
               aria-pressed={row.hash === selected}
               onClick={() => onSelect(row.hash)}
               onKeyDown={onKeyDown}
+              onContextMenu={(event) => {
+                if (worktree) return
+                onMenu({ kind: 'commit', hash: row.hash }, event)
+              }}
               className={cn(
                 'absolute inset-x-0 grid cursor-default items-center text-left outline-none select-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset',
                 row.hash === selected
@@ -481,6 +514,7 @@ function Table({
                     gitRef={ref}
                     color={graph?.color ?? 0}
                     checkedOut={ref.kind === 'head' && ref.name === branch}
+                    onMenu={(event) => onMenu({ kind: 'ref', ref: ref.ref }, event)}
                   />
                 ))}
                 {!branch && row.hash === head && <RefLabel head color={graph?.color ?? 0} />}
@@ -505,3 +539,86 @@ function Table({
     </div>
   )
 }
+
+/** What git is doing for the repo, in words, while it runs. */
+const BUSY: Partial<Record<NonNullable<Repo['busy']>, string>> = {
+  checkout: 'Checking out…',
+  branch: 'Creating the branch…',
+  merge: 'Merging…',
+  rebase: 'Rebasing…',
+  'cherry-pick': 'Cherry-picking…',
+  revert: 'Reverting…',
+  reset: 'Resetting…',
+  tag: 'Adding the tag…',
+  delete: 'Deleting…',
+  rename: 'Renaming…',
+  abort: 'Stopping…',
+  continue: 'Continuing…',
+  fetch: 'Fetching…',
+  pull: 'Pulling…',
+  push: 'Pushing…',
+  sync: 'Syncing…',
+  commit: 'Committing…',
+}
+
+/**
+ * Under the header: what git is doing, a merge or rebase that stopped for its conflicts (to
+ * go on with once they're resolved and staged in Source Control, or to stop), and what the
+ * last action said if it failed.
+ */
+function Banners({ repo }: { repo: Repo }) {
+  const busy = repo.busy && BUSY[repo.busy]
+  return (
+    <>
+      {busy && (
+        <Banner icon={Spinner} tone="neutral" role="status">
+          {busy}
+        </Banner>
+      )}
+      {repo.operation && (
+        <Banner
+          tone="warning"
+          role="status"
+          actions={
+            <>
+              <Button size="sm" disabled={repo.busy !== null} onClick={() => gui.graphAbort()}>
+                Abort
+              </Button>
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={repo.busy !== null || repo.conflicts.files.length > 0}
+                onClick={() => gui.graphContinue()}
+              >
+                Continue
+              </Button>
+            </>
+          }
+        >
+          {repo.conflicts.files.length > 0
+            ? `${capitalized(repo.operation)} stopped for conflicts. Resolve them and stage the files in Source Control, then continue, or abort to go back.`
+            : `${capitalized(repo.operation)} is under way. Continue it, or abort to go back.`}
+        </Banner>
+      )}
+      {repo.error && (
+        <Banner
+          tone="danger"
+          role="alert"
+          wrap
+          actions={
+            <IconButton
+              size="sm"
+              label="Dismiss"
+              icon={X}
+              onClick={() => gui.graphDismissError()}
+            />
+          }
+        >
+          <span title={repo.error.detail ?? undefined}>{repo.error.message}</span>
+        </Banner>
+      )}
+    </>
+  )
+}
+
+const capitalized = (text: string) => text.charAt(0).toUpperCase() + text.slice(1)

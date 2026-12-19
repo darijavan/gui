@@ -83,6 +83,7 @@ export interface AllIpcRequests {
   [Invoke.graphCommit]: Contract<'graphCommit'>
   [Invoke.graphDiff]: Contract<'graphDiff'>
   [Invoke.graphWorktreeDiff]: Contract<'graphWorktreeDiff'>
+  [Invoke.graphMenu]: Contract<'graphMenu'>
 }
 
 export interface IpcRequests {

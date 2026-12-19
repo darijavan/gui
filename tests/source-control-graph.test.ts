@@ -158,3 +158,146 @@ describe.skipIf(!gitRuns)('the Git Graph’s reads', () => {
     git('branch', '-D', 'moved')
   })
 })
+
+// The Git Graph's actions, each on a repo of its own: main, then a feature branch off it.
+describe.skipIf(!gitRuns)('the Git Graph’s actions', () => {
+  const made: string[] = []
+  afterAll(() => {
+    for (const dir of made) rmSync(dir, { recursive: true, force: true })
+  })
+
+  /** A repo with `first` and `second` on main, and `feat` (one commit) off `first`. */
+  function repo() {
+    root = mkdtempSync(join(tmpdir(), 'gui-graph-actions-'))
+    made.push(root)
+    git('init', '-q', '-b', 'main')
+    // Its own identity and no signing: the actions commit and tag with the repo's config.
+    for (const [key, value] of [
+      ['user.name', 'Ana'],
+      ['user.email', 'ana@example.com'],
+      ['commit.gpgsign', 'false'],
+      ['tag.gpgSign', 'false'],
+      ['core.autocrlf', 'false'],
+    ] as const)
+      git('config', key, value)
+    const first = commitFile('a.txt', 'one\n', 'First', 1_700_000_000)
+    git('switch', '-q', '-c', 'feat')
+    const feat = commitFile('b.txt', 'feature\n', 'Add b', 1_700_000_100)
+    git('switch', '-q', 'main')
+    const second = commitFile('a.txt', 'one\ntwo\n', 'Second', 1_700_000_200)
+    const source = scm()
+    return { first, feat, second, source, dir: root }
+  }
+  const errorOf = (source: ReturnType<typeof scm>) =>
+    source.state.kind === 'repo' ? source.state.error : null
+  const subjects = (rev = 'HEAD') => git('log', '--format=%s', rev).split('\n')
+
+  test('a branch or tag at a commit; a checkout there detaches HEAD', async () => {
+    const { first, source } = repo()
+    await source.branchAt('topic', first, false)
+    expect(git('rev-parse', 'topic')).toBe(first)
+    expect(git('branch', '--show-current')).toBe('main')
+    await source.branchAt('topic2', first, true)
+    expect(git('branch', '--show-current')).toBe('topic2')
+    await source.tag('v1', first, 'Version 1')
+    expect(git('cat-file', '-t', 'v1')).toBe('tag')
+    expect(git('rev-parse', 'v1^{commit}')).toBe(first)
+    await source.tag('light', first, null)
+    expect(git('cat-file', '-t', 'light')).toBe('commit')
+    await source.checkoutCommit(first)
+    expect(git('branch', '--show-current')).toBe('')
+    expect(errorOf(source)).toBeNull()
+  })
+
+  test('a bad name fails in git’s words, and nothing is made', async () => {
+    const { first, source } = repo()
+    await source.branchAt('has space', first, false)
+    expect(errorOf(source)?.message).toBeTruthy()
+    expect(git('branch', '--list', 'has*')).toBe('')
+  })
+
+  test('merge, with a merge commit always or only when it must', async () => {
+    const { feat, source } = repo()
+    await source.merge('refs/heads/feat', false)
+    expect(git('rev-list', '--parents', '-n', '1', 'HEAD').split(' ')).toHaveLength(3)
+    expect(subjects()).toContain('Add b')
+    // Fast-forwarding feat to main, then asking for a merge commit anyway.
+    git('switch', '-q', 'feat')
+    git('reset', '-q', '--hard', feat)
+    git('switch', '-q', '-c', 'ahead')
+    commitFile('c.txt', 'c\n', 'Add c', 1_700_000_300)
+    git('switch', '-q', 'feat')
+    await source.merge('refs/heads/ahead', true)
+    expect(subjects()[0]).toMatch(/^Merge branch 'ahead'/)
+  })
+
+  test('rebase makes the branch’s commits again on top of another', async () => {
+    const { second, source } = repo()
+    git('switch', '-q', 'feat')
+    await source.rebase('refs/heads/main')
+    expect(subjects()).toEqual(['Add b', 'Second', 'First'])
+    expect(git('rev-parse', 'HEAD~1')).toBe(second)
+  })
+
+  test('cherry-pick and revert make new commits on HEAD', async () => {
+    const { feat, second, source } = repo()
+    await source.cherryPick(feat)
+    expect(subjects()[0]).toBe('Add b')
+    await source.revert(second)
+    expect(subjects()[0]).toBe('Revert "Second"')
+    expect(git('show', 'HEAD:a.txt')).toBe('one')
+  })
+
+  test('reset: soft keeps the changes staged, mixed in the files, hard nowhere', async () => {
+    const { first, second, source } = repo()
+    await source.reset(first, 'soft')
+    expect(git('diff', '--cached', '--name-only')).toBe('a.txt')
+    git('reset', '-q', '--hard', second)
+    await source.reset(first, 'mixed')
+    expect(git('diff', '--cached', '--name-only')).toBe('')
+    expect(git('diff', '--name-only')).toBe('a.txt')
+    git('reset', '-q', '--hard', second)
+    await source.reset(first, 'hard')
+    expect(git('status', '--porcelain')).toBe('')
+    expect(git('rev-parse', 'HEAD')).toBe(first)
+  })
+
+  test('a branch with commits nothing else has is deleted only when forced', async () => {
+    const { source } = repo()
+    await source.deleteBranch('refs/heads/feat', false)
+    expect(errorOf(source)?.message).toMatch(/not fully merged/)
+    expect(git('branch', '--list', 'feat')).not.toBe('')
+    await source.deleteBranch('refs/heads/feat', true)
+    expect(git('branch', '--list', 'feat')).toBe('')
+  })
+
+  test('a branch is renamed, a tag deleted; a ref the repo hasn’t is refused', async () => {
+    const { first, source } = repo()
+    await source.renameBranch('refs/heads/feat', 'feature')
+    expect(git('branch', '--list', 'feature')).not.toBe('')
+    git('tag', 'v1', first)
+    await source.deleteTag('refs/tags/v1')
+    expect(git('tag', '--list')).toBe('')
+    await source.deleteTag('refs/tags/nope')
+    expect(errorOf(source)?.message).toBe('There’s no refs/tags/nope any more.')
+  })
+
+  test('a conflicting merge stops; abort goes back, and continue finishes it once resolved', async () => {
+    const { second, source } = repo()
+    git('switch', '-q', 'feat')
+    commitFile('a.txt', 'one\nfeat\n', 'Feat edits a', 1_700_000_400)
+    git('switch', '-q', 'main')
+    await source.merge('refs/heads/feat', false)
+    expect(source.state.kind === 'repo' && source.state.operation).toBe('a merge')
+    await source.abortOperation()
+    expect(source.state.kind === 'repo' && source.state.operation).toBeNull()
+    expect(git('rev-parse', 'HEAD')).toBe(second)
+
+    await source.merge('refs/heads/feat', false)
+    writeFileSync(join(root, 'a.txt'), 'one\ntwo\nfeat\n')
+    git('add', 'a.txt')
+    await source.continueOperation()
+    expect(source.state.kind === 'repo' && source.state.operation).toBeNull()
+    expect(subjects()[0]).toMatch(/^Merge branch 'feat'/)
+  })
+})

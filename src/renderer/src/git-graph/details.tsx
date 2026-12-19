@@ -21,6 +21,7 @@ import { trackDrag } from '../lib/pointer-drag'
 import { IconButton, Spinner } from '../lib/ui'
 import { DiffText } from '../source-control/diff-text'
 import { FileIcon } from '../source-control/file-icon'
+import type { OpenMenu } from './app'
 import { formatDate } from './format'
 import { RefLabel } from './ref-label'
 
@@ -40,6 +41,7 @@ export function Details({
   height,
   onResize,
   onSelect,
+  onMenu,
   listed,
   onClose,
 }: {
@@ -52,6 +54,7 @@ export function Details({
   height: number
   onResize: (height: number) => void
   onSelect: (hash: string) => void
+  onMenu: OpenMenu
   /** The commit is in the graph, to choose it there */
   listed: (hash: string) => boolean
   onClose: () => void
@@ -96,6 +99,7 @@ export function Details({
           refs={refs}
           branch={branch}
           onSelect={onSelect}
+          onMenu={onMenu}
           listed={listed}
         />
       )}
@@ -109,6 +113,7 @@ function Commit({
   refs,
   branch,
   onSelect,
+  onMenu,
   listed,
 }: {
   hash: string
@@ -116,6 +121,7 @@ function Commit({
   refs: GraphRef[]
   branch: string | null
   onSelect: (hash: string) => void
+  onMenu: OpenMenu
   listed: (hash: string) => boolean
 }) {
   const [details, setDetails] = useState<CommitDetails | null | 'loading'>('loading')
@@ -154,6 +160,7 @@ function Commit({
                 gitRef={ref}
                 color={color}
                 checkedOut={ref.kind === 'head' && ref.name === branch}
+                onMenu={(event) => onMenu({ kind: 'ref', ref: ref.ref }, event)}
               />
             ))}
           </div>

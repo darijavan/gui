@@ -59,13 +59,19 @@ const REMOTE_TIMEOUT_MS = 180_000
 const PATH_BATCH = 100
 
 /** Why a commit can't simply happen, when a merge, rebase, cherry-pick or revert is under way. */
-const IN_PROGRESS: [string, string][] = [
-  ['MERGE_HEAD', 'a merge'],
-  ['rebase-merge', 'a rebase'],
-  ['rebase-apply', 'a rebase'],
-  ['CHERRY_PICK_HEAD', 'a cherry-pick'],
-  ['REVERT_HEAD', 'a revert'],
+const IN_PROGRESS: [string, Operation, string][] = [
+  ['MERGE_HEAD', 'merge', 'a merge'],
+  ['rebase-merge', 'rebase', 'a rebase'],
+  ['rebase-apply', 'rebase', 'a rebase'],
+  ['CHERRY_PICK_HEAD', 'cherry-pick', 'a cherry-pick'],
+  ['REVERT_HEAD', 'revert', 'a revert'],
 ]
+
+/** What can be under way, as git's own command for it (`git <it> --abort`). */
+type Operation = 'merge' | 'rebase' | 'cherry-pick' | 'revert'
+
+/** How far `reset` takes the work: the index and files kept, files kept, or nothing kept. */
+export type ResetMode = 'soft' | 'mixed' | 'hard'
 
 interface GitResult {
   code: number
@@ -271,8 +277,12 @@ export class SourceControl extends EventEmitter<{ change: [state: ScmState]; dis
   }
 
   private async operation(gitDir: string): Promise<string | null> {
-    for (const [file, what] of IN_PROGRESS)
-      if (await stat(join(gitDir, file)).catch(() => null)) return what
+    return (await this.operationUnderWay(gitDir))?.words ?? null
+  }
+
+  private async operationUnderWay(gitDir: string) {
+    for (const [file, kind, words] of IN_PROGRESS)
+      if (await stat(join(gitDir, file)).catch(() => null)) return { kind, words }
     return null
   }
 
@@ -516,6 +526,14 @@ export class SourceControl extends EventEmitter<{ change: [state: ScmState]; dis
     return `${head.stdout.trim()}\n${refs.stdout}`
   }
 
+  /** HEAD's commit in full; null before the first commit or with no repo. */
+  async headCommit(): Promise<string | null> {
+    const repo = await this.graphRepo()
+    if (!repo) return null
+    const head = await this.git(repo.top, ['rev-parse', '-q', '--verify', 'HEAD'])
+    return head.code === 0 ? head.stdout.trim() || null : null
+  }
+
   /**
    * The history the Git Graph window shows: newest first, children before their parents, of
    * the refs asked for (only ones the repo has), or of every branch, tag and HEAD.
@@ -610,6 +628,199 @@ export class SourceControl extends EventEmitter<{ change: [state: ScmState]; dis
       : ['show', ...flags, '--format=', hash, '--', ...paths]
     const result = await this.git(repo.top, args, { maxBuffer: MAX_SCM_DIFF_BYTES })
     return diffBody(result.stdout, result.truncated)
+  }
+
+  /**
+   * The Git Graph's actions, each changing the repo as the user's own git would (their hooks
+   * and config). Every commit is a full hash and every ref one the repo lists; the window has
+   * asked the user first where one can lose work. Each runs after any before it, and the
+   * panel and the graph show what it said if it failed.
+   */
+
+  /** The repo found, for an action that may come before the first refresh has. */
+  private async ready() {
+    if (!(await this.graphRepo()))
+      throw new ScmFailure({ message: 'This folder isn’t a git repository.', detail: null })
+  }
+
+  /** A ref the repo has, by its full name; anything else fails in plain words. */
+  private async knownRef(ref: string, kind?: GraphRef['kind']): Promise<GraphRef> {
+    const found = (await this.graphRefs()).find(
+      (each) => each.ref === ref && (!kind || each.kind === kind),
+    )
+    if (!found) throw new ScmFailure({ message: `There’s no ${ref} any more.`, detail: null })
+    return found
+  }
+
+  /** A commit the repo has. */
+  private async knownCommit(hash: string) {
+    await this.ready()
+    await this.must(['rev-parse', '-q', '--verify', `${hash}^{commit}`]).catch(() => {
+      throw new ScmFailure({ message: 'That commit isn’t in the repository.', detail: null })
+    })
+  }
+
+  /** How many parents a commit has: a merge's cherry-pick and revert follow its first. */
+  private async parentCount(hash: string) {
+    const out = (await this.must(['rev-list', '--parents', '-n', '1', hash, '--'])).stdout
+    return out.trim().split(' ').length - 1
+  }
+
+  /** HEAD is detached at the commit. */
+  checkoutCommit(hash: string) {
+    return this.run('checkout', async () => {
+      await this.knownCommit(hash)
+      await this.must(['switch', '--detach', hash])
+    })
+  }
+
+  /** A new branch at the commit, switched to if `checkout`. */
+  branchAt(name: string, hash: string, checkout: boolean) {
+    return this.run('branch', async () => {
+      await this.knownCommit(hash)
+      await this.must(['check-ref-format', '--branch', name])
+      if (checkout) await this.must(['switch', '-c', name, hash])
+      else await this.must(['branch', name, hash])
+    })
+  }
+
+  /** A tag at the commit: annotated with `message`, or a lightweight one without. */
+  tag(name: string, hash: string, message: string | null) {
+    return this.run('tag', async () => {
+      await this.knownCommit(hash)
+      await this.must(['check-ref-format', `refs/tags/${name}`])
+      const text = message?.trim()
+      if (text) await this.must(['tag', '-a', '-F', '-', name, hash], { input: `${text}\n` })
+      else await this.must(['tag', name, hash])
+    })
+  }
+
+  /** Merges a branch, tag or commit into HEAD; `noFastForward` makes a merge commit always. */
+  merge(target: string, noFastForward: boolean) {
+    return this.run('merge', async () => {
+      const rev = await this.revision(target)
+      await this.must(['merge', '--no-edit', ...(noFastForward ? ['--no-ff'] : []), rev])
+    })
+  }
+
+  /** HEAD's commits, made again on top of a branch, tag or commit. */
+  rebase(target: string) {
+    return this.run('rebase', async () => {
+      const rev = await this.revision(target)
+      await this.must(['rebase', rev])
+    })
+  }
+
+  /** The commit's change, made again on HEAD (a merge's, against its first parent). */
+  cherryPick(hash: string) {
+    return this.run('cherry-pick', async () => {
+      await this.knownCommit(hash)
+      const mainline = (await this.parentCount(hash)) > 1 ? ['-m', '1'] : []
+      await this.must(['cherry-pick', ...mainline, hash])
+    })
+  }
+
+  /** A new commit undoing the commit's change (a merge's, against its first parent). */
+  revert(hash: string) {
+    return this.run('revert', async () => {
+      await this.knownCommit(hash)
+      const mainline = (await this.parentCount(hash)) > 1 ? ['-m', '1'] : []
+      await this.must(['revert', '--no-edit', ...mainline, hash])
+    })
+  }
+
+  /** HEAD (its branch) moves to the commit; `mode` says what becomes of the work. */
+  reset(hash: string, mode: ResetMode) {
+    return this.run('reset', async () => {
+      await this.knownCommit(hash)
+      await this.must(['reset', `--${mode}`, hash, '--'])
+    })
+  }
+
+  /** A local branch goes; `force` even with commits nothing else has. */
+  deleteBranch(ref: string, force: boolean) {
+    return this.run('delete', async () => {
+      const branch = await this.knownRef(ref, 'head')
+      await this.must(['branch', force ? '-D' : '-d', branch.name])
+    })
+  }
+
+  /** A branch on its remote goes: pushed as a deletion. */
+  deleteRemoteBranch(ref: string) {
+    return this.run('delete', async () => {
+      const branch = await this.knownRef(ref, 'remote')
+      const { remote, name } = await this.remoteOf(branch.name)
+      await this.must(['push', remote, '--delete', name], { timeout: REMOTE_TIMEOUT_MS })
+    })
+  }
+
+  renameBranch(ref: string, name: string) {
+    return this.run('rename', async () => {
+      const branch = await this.knownRef(ref, 'head')
+      await this.must(['check-ref-format', '--branch', name])
+      await this.must(['branch', '-m', branch.name, name])
+    })
+  }
+
+  deleteTag(ref: string) {
+    return this.run('delete', async () => {
+      const tag = await this.knownRef(ref, 'tag')
+      await this.must(['tag', '-d', tag.name])
+    })
+  }
+
+  /** Checks out a local or remote branch, as the panel's branch menu does. */
+  checkoutRef(ref: string) {
+    return this.knownRef(ref).then(
+      (branch) =>
+        branch.kind === 'tag' ? this.checkoutCommit(branch.hash) : this.checkout(branch.name),
+      () => null,
+    )
+  }
+
+  /** Stops the merge, rebase, cherry-pick or revert under way, back to where it began. */
+  abortOperation() {
+    return this.run('abort', async () => {
+      await this.ready()
+      const under = this.repo && (await this.operationUnderWay(this.repo.gitDir))
+      if (under) await this.must([under.kind, '--abort'])
+    })
+  }
+
+  /** Goes on with it once its conflicts are resolved and staged, keeping git's message. */
+  continueOperation() {
+    return this.run('continue', async () => {
+      await this.ready()
+      const under = this.repo && (await this.operationUnderWay(this.repo.gitDir))
+      if (!under) return
+      await this.must(['-c', 'core.editor=true', under.kind, '--continue'])
+    })
+  }
+
+  /**
+   * What a merge or rebase may be given: a ref the repo lists, or a commit. A ref goes by its
+   * short name ("feat", "origin/main"), as git's messages put it, unless another has it too.
+   */
+  private async revision(target: string): Promise<string> {
+    if (target.startsWith('refs/')) {
+      const refs = await this.graphRefs()
+      const ref = refs.find((each) => each.ref === target)
+      if (!ref) throw new ScmFailure({ message: `There’s no ${target} any more.`, detail: null })
+      const shared = refs.some((each) => each !== ref && each.name === ref.name)
+      return shared || ref.name.startsWith('-') ? ref.ref : ref.name
+    }
+    await this.knownCommit(target)
+    return target
+  }
+
+  /** "origin/feat/x" as its remote and the branch's name there, for remotes with / too. */
+  private async remoteOf(name: string) {
+    const remotes = (await this.must(['remote'])).stdout.split('\n').filter(Boolean)
+    const remote = remotes
+      .filter((each) => name.startsWith(`${each}/`))
+      .sort((a, b) => b.length - a.length)[0]
+    if (!remote) throw new ScmFailure({ message: `There’s no remote for ${name}.`, detail: null })
+    return { remote, name: name.slice(remote.length + 1) }
   }
 
   /**

@@ -4,7 +4,15 @@ import type { ChatTurnUpdate } from './chat-transport'
 import type { DevicePoint, DeviceRect } from './coords'
 import type { DeviceInput, PreviewTarget } from './device'
 import type { FindCommand, FindResult } from './find'
-import type { CommitDetails, GraphDiff, GraphLog, GraphQuery, GraphWindowState } from './git-graph'
+import type {
+  CommitDetails,
+  GraphDiff,
+  GraphLog,
+  GraphMenuTarget,
+  GraphPrompt,
+  GraphQuery,
+  GraphWindowState,
+} from './git-graph'
 import type { GitHubState } from './github'
 import type { GuiSound } from './sounds'
 import type { ScmDiff, ScmGroup, ScmPanelState, ScmTarget } from './source-control'
@@ -132,6 +140,7 @@ export const Invoke = {
   graphCommit: 'graph:commit',
   graphDiff: 'graph:diff',
   graphWorktreeDiff: 'graph:worktree-diff',
+  graphMenu: 'graph:menu',
 } as const
 
 /** Renderer → main, fire and forget */
@@ -315,6 +324,12 @@ export const Send = {
   openGitGraph: 'scm:open-graph',
   graphRefresh: 'graph:refresh',
   graphFetch: 'graph:fetch',
+  graphBranch: 'graph:branch',
+  graphTag: 'graph:tag',
+  graphRename: 'graph:rename',
+  graphAbort: 'graph:abort',
+  graphContinue: 'graph:continue',
+  graphDismissError: 'graph:dismiss-error',
   showSidebarTab: 'sidebar:show-tab',
 } as const
 
@@ -809,6 +824,22 @@ export interface GuiApi {
   graphWorktreeDiff(path: string, group: ScmGroup): Promise<ScmDiff | null>
   graphRefresh(): void
   graphFetch(): void
+  /**
+   * The right-click menu for a commit or a branch or tag, at `at` in the page. Main does what
+   * it can there, asking first where work could be lost; what needs a name comes back for
+   * the page to ask for.
+   */
+  graphMenu(target: GraphMenuTarget, at: Point): Promise<GraphPrompt | null>
+  /** A new branch at the commit, checked out if `checkout` */
+  graphBranch(hash: string, name: string, checkout: boolean): void
+  /** A tag at the commit: annotated with `message`, lightweight with null */
+  graphTag(hash: string, name: string, message: string | null): void
+  graphRename(ref: string, name: string): void
+  /** Stops the merge, rebase, cherry-pick or revert under way */
+  graphAbort(): void
+  /** Goes on with it, its conflicts resolved */
+  graphContinue(): void
+  graphDismissError(): void
   /** The sidebar the chat and source control share shows `which` tab in front */
   showSidebarTab(which: 'chat' | 'scm'): void
   /** Remembers how tall the user made the drawer's terminal area (`WindowState.drawerHeight`) */

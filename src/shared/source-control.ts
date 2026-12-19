@@ -41,6 +41,16 @@ export type ScmBusy =
   | 'pull'
   | 'push'
   | 'sync'
+  | 'merge'
+  | 'rebase'
+  | 'cherry-pick'
+  | 'revert'
+  | 'reset'
+  | 'tag'
+  | 'delete'
+  | 'rename'
+  | 'abort'
+  | 'continue'
 
 export type ScmState =
   | {

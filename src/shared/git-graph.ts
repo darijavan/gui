@@ -363,3 +363,20 @@ export function matchesFind(commit: GraphCommit, refs: readonly GraphRef[], find
     refs.some((ref) => ref.name.toLowerCase().includes(needle))
   )
 }
+
+/** What was right-clicked in the graph: a commit's row, or a branch or tag on it. */
+export type GraphMenuTarget = { kind: 'commit'; hash: string } | { kind: 'ref'; ref: string }
+
+/** What the page asks for after its menu: a name, which only it can take in. */
+export type GraphPrompt =
+  | { kind: 'branch'; hash: string }
+  | { kind: 'tag'; hash: string }
+  | { kind: 'rename'; ref: string; name: string }
+
+export function isGraphMenuTarget(value: unknown): value is GraphMenuTarget {
+  if (!value || typeof value !== 'object') return false
+  const target = value as Record<string, unknown>
+  return target.kind === 'commit'
+    ? isCommitHash(target.hash)
+    : target.kind === 'ref' && isRefName(target.ref)
+}

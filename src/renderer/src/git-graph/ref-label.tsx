@@ -12,18 +12,23 @@ export function RefLabel({
   head = false,
   color,
   checkedOut = false,
+  onMenu,
 }: {
   gitRef?: GraphRef
   head?: boolean
   color: number
   checkedOut?: boolean
+  /** Right-clicked: its own menu, not its commit's */
+  onMenu?: (event: React.MouseEvent<HTMLElement>) => void
 }) {
   const lane = laneColor(color)
   const kind = head ? 'head' : (gitRef?.kind ?? 'head')
   const Icon = kind === 'tag' ? Tag : GitBranch
   const name = head ? 'HEAD' : (gitRef?.name ?? '')
   return (
+    // biome-ignore lint/a11y/noStaticElementInteractions: a right-click shortcut; its commit's menu, which the keyboard reaches, has the same actions in a submenu.
     <span
+      onContextMenu={onMenu}
       title={
         head
           ? 'HEAD (detached)'

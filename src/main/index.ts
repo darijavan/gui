@@ -18,6 +18,7 @@ import {
   webContents,
 } from 'electron'
 import {
+  MAX_COMMIT_MESSAGE,
   MAX_IMAGE_BASE64,
   MAX_IMAGES,
   MAX_NARRATED_RECORDING_MS,
@@ -28,7 +29,7 @@ import {
 import { devicePoint, deviceRect } from '../shared/coords'
 import { DEVICE_KINDS, DEVICE_NAMES, isDeviceInput, isPreviewTarget } from '../shared/device'
 import { type FindAction, MAX_FIND_TEXT } from '../shared/find'
-import { isCommitHash, isGraphQuery } from '../shared/git-graph'
+import { isCommitHash, isGraphMenuTarget, isGraphQuery, isRefName } from '../shared/git-graph'
 import {
   Events,
   GUIDE_POINTER_PHASES,
@@ -1713,6 +1714,26 @@ function registerIpc() {
   })
   ipcMain.on(Send.graphRefresh, (event) => void graphFor(event)?.scm.refresh())
   ipcMain.on(Send.graphFetch, (event) => void graphFor(event)?.scm.fetch())
+  // Its actions: each changes the repo, as the user asked in the window's menu and dialogs.
+  handleLegacy(Invoke.graphMenu, async (event, target, at) => {
+    const graph = graphFor(event)
+    return graph && isGraphMenuTarget(target) && isPoint(at) ? graph.menu(target, at) : null
+  })
+  ipcMain.on(Send.graphBranch, (event, hash, name, checkout) => {
+    if (isCommitHash(hash) && isBranchName(name) && typeof checkout === 'boolean')
+      void graphFor(event)?.scm.branchAt(name, hash, checkout)
+  })
+  ipcMain.on(Send.graphTag, (event, hash, name, message) => {
+    const text = message === null || (isString(message) && message.length <= MAX_COMMIT_MESSAGE)
+    if (isCommitHash(hash) && isBranchName(name) && text)
+      void graphFor(event)?.scm.tag(name, hash, message as string | null)
+  })
+  ipcMain.on(Send.graphRename, (event, ref, name) => {
+    if (isRefName(ref) && isBranchName(name)) void graphFor(event)?.scm.renameBranch(ref, name)
+  })
+  ipcMain.on(Send.graphAbort, (event) => void graphFor(event)?.scm.abortOperation())
+  ipcMain.on(Send.graphContinue, (event) => void graphFor(event)?.scm.continueOperation())
+  ipcMain.on(Send.graphDismissError, (event) => graphFor(event)?.scm.dismissError())
   on(Send.resizeLogs, (tab, cols, rows) => {
     if (isNumber(cols) && isNumber(rows)) tab.resizeLogs(Math.floor(cols), Math.floor(rows))
   })
