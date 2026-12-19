@@ -422,7 +422,7 @@ export class ChatPanel {
     if (!win || win.isDestroyed()) return
     const [width, height] = win.getContentSize()
     this.tab.chatView.setBounds({ x: 0, y: 0, width, height })
-    this.tab.resources.chat?.setTrafficLights(true)
+    this.tab.resources.chat?.setTrafficLights(IS_MAC)
   }
 
   private popoutBounds() {
@@ -1078,8 +1078,12 @@ export class ChatPanel {
     this.tab.chatView.setVisible((showChat || leaving) && !covered)
     // Docked on the other side from another tab (or Settings): this one's border follows.
     this.tab.resources.chat?.setSidebarSide(getPrefs().chatSidebarSide)
+    // Only a Mac has them, at the window's top left; elsewhere the name starts the header.
     this.tab.resources.chat?.setTrafficLights(
-      docked && getPrefs().chatSidebarSide === 'left' && !this.tab.host.win.isFullScreen(),
+      IS_MAC &&
+        docked &&
+        getPrefs().chatSidebarSide === 'left' &&
+        !this.tab.host.win.isFullScreen(),
     )
     // Taller chrome than the toolbar alone: the tab row is showing beside the sidebar.
     this.tab.resources.chat?.setTabRow(docked && this.tab.host.chromeHeight > TOOLBAR_HEIGHT)

@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { TOOLBAR_HEIGHT, TRAFFIC_LIGHTS } from '../src/shared/layout'
+import { IS_MAC } from '../src/shared/platform'
 import type { Rect } from '../src/shared/types'
 import { waitFor } from './helpers/env'
 import { chooseFromChatMenu } from './helpers/menus'
@@ -109,7 +110,7 @@ test('the chat starts as the left sidebar, top to bottom, and ⌘B hides and sho
   expect(open.lights).toEqual(TRAFFIC_LIGHTS)
   expect((await session.state()).sidebarWidth).toBe(SIDEBAR_WIDTH)
   const meta = (await session.chatSnapshot()).meta
-  expect(meta).toMatchObject({ docked: true, trafficLights: true, popped: false })
+  expect(meta).toMatchObject({ docked: true, trafficLights: IS_MAC, popped: false })
   // The header is level with the toolbar beside it: as tall, and leaving the lights room. It
   // pulls the chat off rather than dragging the window (the toolbar does that).
   const header = session.chat.locator('[data-chat-panel] > header')
@@ -191,7 +192,10 @@ test('the chat pops out into a window of its own and comes back when that closes
   expect(out.chat?.bounds.y).toBe(0)
   expect(out.preview?.x).toBe(0)
   expect((await session.state()).sidebarWidth).toBe(0)
-  expect((await session.chatSnapshot()).meta).toMatchObject({ popped: true, trafficLights: true })
+  expect((await session.chatSnapshot()).meta).toMatchObject({
+    popped: true,
+    trafficLights: IS_MAC,
+  })
   // The same page: the draft came along.
   await expect(session.chat.getByRole('textbox', { name: /^Message / })).toHaveText(
     'Keep this draft',

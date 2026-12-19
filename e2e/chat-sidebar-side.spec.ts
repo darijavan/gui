@@ -1,5 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { TRAFFIC_LIGHTS_INSET } from '../src/shared/layout'
+import { IS_MAC } from '../src/shared/platform'
 import { waitFor } from './helpers/env'
 import { expect, test } from './helpers/test'
 
@@ -79,7 +81,7 @@ test('chat sidebar switches sides, resizes from its inner edge, and saves the ch
   await page.getByRole('radio', { name: 'Left', exact: true }).click()
   await expect.poll(async () => (await session.state()).sidebarSide).toBe('left')
   expect((await bounds()).chat.x).toBe(0)
-  await expect.poll(async () => (await session.chatSnapshot()).meta.trafficLights).toBe(true)
+  await expect.poll(async () => (await session.chatSnapshot()).meta.trafficLights).toBe(IS_MAC)
   await page.screenshot({ path: 'test-results/chat-sidebar-settings.png' })
   await page.close()
   await expect(session.chrome.locator('[data-morph]')).toHaveCount(0)
@@ -87,6 +89,11 @@ test('chat sidebar switches sides, resizes from its inner edge, and saves the ch
     .poll(async () => (await bounds()).preview?.x)
     .toBe((await session.state()).sidebarWidth)
   await expect.poll(async () => (await bounds()).previewVisible).toBe(true)
+  // The header leaves the traffic lights room on a Mac; elsewhere the name starts it.
+  await expect(session.chat.locator('[data-chat-panel] > header')).toHaveCSS(
+    'padding-left',
+    IS_MAC ? `${TRAFFIC_LIGHTS_INSET}px` : '12px',
+  )
   await session.shot('sidebar-left', true)
   await session.chrome.evaluate(() => window.gui.openSettings('general'))
   await expect
