@@ -1219,6 +1219,9 @@ export class ProjectTab implements ChatPanelOwner {
 
   /** Its window was minimized, hidden or shown again: the chat page hears if it's in sight. */
   windowShownChanged() {
+    // Quitting, the tabs go before their window: another window closing then (Git Graph) can
+    // still hand it the focus.
+    if (this.disposed) return
     this.panel.syncSeen()
     if (this.panel.looking) this.noticeSeen?.()
   }

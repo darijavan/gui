@@ -145,13 +145,16 @@ export class ProjectWindow implements TabHost {
     // The title is the active tab's project, not the chrome page's own.
     this.win.on('page-title-updated', (event) => event.preventDefault())
     this.win.on('focus', () => {
+      if (this.disposed) return
       lastFocused = this
       // A branch switched in Terminal meanwhile shows in the toolbar.
       void this.active.refreshBranch()
     })
     // Minimized or hidden (⌘H), nobody sees the chat in it: its page rests until it's back.
     // (On macOS show and hide follow what's really on screen; focus, in case one is missed.)
-    const shownChanged = () => this.active.windowShownChanged()
+    const shownChanged = () => {
+      if (!this.disposed) this.active.windowShownChanged()
+    }
     this.win.on('show', shownChanged)
     this.win.on('hide', shownChanged)
     this.win.on('minimize', shownChanged)
