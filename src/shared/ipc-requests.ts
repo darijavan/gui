@@ -78,6 +78,11 @@ export interface AllIpcRequests {
   [Invoke.getScm]: Contract<'getScm'>
   [Invoke.scmDiff]: Contract<'scmDiff'>
   [Invoke.scmBranchMenu]: Contract<'scmBranchMenu'>
+  [Invoke.getGraph]: Contract<'getGraph'>
+  [Invoke.graphLog]: Contract<'graphLog'>
+  [Invoke.graphCommit]: Contract<'graphCommit'>
+  [Invoke.graphDiff]: Contract<'graphDiff'>
+  [Invoke.graphWorktreeDiff]: Contract<'graphWorktreeDiff'>
 }
 
 export interface IpcRequests {

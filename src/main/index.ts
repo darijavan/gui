@@ -28,6 +28,7 @@ import {
 import { devicePoint, deviceRect } from '../shared/coords'
 import { DEVICE_KINDS, DEVICE_NAMES, isDeviceInput, isPreviewTarget } from '../shared/device'
 import { type FindAction, MAX_FIND_TEXT } from '../shared/find'
+import { isCommitHash, isGraphQuery } from '../shared/git-graph'
 import {
   Events,
   GUIDE_POINTER_PHASES,
@@ -124,6 +125,7 @@ import { openExternal } from './desktop-open'
 import { applyDevFlags } from './dev-flags'
 import { developerTools } from './developer-tools'
 import { deviceUnavailable } from './device/registry'
+import { gitGraphFor } from './git-graph-window'
 import { cloneGitHub } from './github'
 import { flushHistorySync } from './history'
 import {
@@ -1672,6 +1674,7 @@ function registerIpc() {
     panel.endDrag(isPoint(velocity) ? velocity : undefined),
   )
   onScm(Send.scmToggleDock, (panel) => panel.toggleDock())
+  onScm(Send.openGitGraph, (panel) => panel.openGraph())
   // From either page in the sidebar they share: the chat's, or source control's.
   on(Send.showSidebarTab, (tab, which) => {
     if (which === 'chat' || which === 'scm') tab.showSidebarTab(which)
@@ -1689,6 +1692,27 @@ function registerIpc() {
     const panel = scmPanelFor(event)
     return panel && isPoint(at) ? panel.branchMenu(at) : null
   })
+  // The Git Graph window's page, from that page only. It reads the history; it changes nothing.
+  const graphFor = (event: IpcMainEvent | IpcMainInvokeEvent) => gitGraphFor(event.sender)
+  handleLegacy(Invoke.getGraph, (event) => graphFor(event)?.state() ?? null)
+  handleLegacy(Invoke.graphLog, async (event, query) => {
+    const scm = graphFor(event)?.scm
+    return scm && isGraphQuery(query) ? scm.log(query) : null
+  })
+  handleLegacy(Invoke.graphCommit, async (event, hash) => {
+    const scm = graphFor(event)?.scm
+    return scm && isCommitHash(hash) ? scm.commitDetails(hash) : null
+  })
+  handleLegacy(Invoke.graphDiff, async (event, hash, path) => {
+    const scm = graphFor(event)?.scm
+    return scm && isCommitHash(hash) && isScmPath(path) ? scm.commitDiff(hash, path) : null
+  })
+  handleLegacy(Invoke.graphWorktreeDiff, async (event, path, group) => {
+    const scm = graphFor(event)?.scm
+    return scm && isScmPath(path) && isScmGroup(group) ? scm.diff(path, group) : null
+  })
+  ipcMain.on(Send.graphRefresh, (event) => void graphFor(event)?.scm.refresh())
+  ipcMain.on(Send.graphFetch, (event) => void graphFor(event)?.scm.fetch())
   on(Send.resizeLogs, (tab, cols, rows) => {
     if (isNumber(cols) && isNumber(rows)) tab.resizeLogs(Math.floor(cols), Math.floor(rows))
   })

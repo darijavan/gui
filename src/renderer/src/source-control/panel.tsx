@@ -40,6 +40,7 @@ import {
   CloudUpload,
   Ellipsis,
   GitBranch,
+  GitGraph,
   Minus,
   PanelLeft,
   PictureInPicture2,
@@ -54,6 +55,7 @@ import { SidebarTabs } from '../lib/sidebar-tabs'
 import { PanelHeader } from '../lib/surface'
 import { useWindowTooltips } from '../lib/tooltips'
 import { Button, IconButton, Spinner, TIGHT_HIT_AREA } from '../lib/ui'
+import { DiffText } from './diff-text'
 import { FileIcon, FolderIcon, IconThemeContext } from './file-icon'
 
 type Repo = Extract<ScmState, { kind: 'repo' }>
@@ -163,6 +165,13 @@ function Header({ panel, docked }: { panel: ScmPanelState | null; docked: boolea
                   icon={RefreshCw}
                   loading={repo.busy === 'refresh'}
                   onClick={() => gui.scmRefresh()}
+                />
+                <IconButton
+                  className={TIGHT_HIT_AREA}
+                  size="sm"
+                  label="Open Git Graph"
+                  icon={GitGraph}
+                  onClick={() => gui.openGitGraph()}
                 />
                 <IconButton
                   className={TIGHT_HIT_AREA}
@@ -773,34 +782,7 @@ function DiffView({ path, group, version }: { path: string; group: ScmGroup; ver
         <Spinner />
       </div>
     )
-  if (!diff) return <p className="px-6 py-1 text-small text-muted">No diff to show.</p>
-  if (diff.binary) return <p className="px-6 py-1 text-small text-muted">Binary file.</p>
-  if (!diff.text) return <p className="px-6 py-1 text-small text-muted">No changes in its text.</p>
-  return (
-    <div className="mx-2 mb-1 overflow-x-auto rounded-md border-hairline border-line bg-surface">
-      <pre className="min-w-fit py-1 font-mono text-caption leading-4">
-        {diff.text.split('\n').map((line, i) => (
-          // biome-ignore lint/suspicious/noArrayIndexKey: a diff's lines are fixed for this render.
-          <div key={i} className={cn('px-2 whitespace-pre', lineTone(line))}>
-            {line || ' '}
-          </div>
-        ))}
-      </pre>
-      {diff.truncated && (
-        <p className="border-t-hairline border-line px-2 py-1 text-caption text-muted">
-          The diff is too long to show in full.
-        </p>
-      )}
-    </div>
-  )
-}
-
-function lineTone(line: string): string {
-  if (line.startsWith('@@')) return 'text-accent-text bg-accent-soft'
-  if (line.startsWith('+')) return 'bg-success-soft text-fg'
-  if (line.startsWith('-')) return 'bg-danger-soft text-fg'
-  if (line.startsWith('\\')) return 'text-subtle'
-  return 'text-muted'
+  return <DiffText diff={diff} className="mx-2 mb-1" />
 }
 
 /**

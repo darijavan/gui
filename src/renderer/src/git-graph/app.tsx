@@ -1,0 +1,507 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { GRAPH_PAGE, MAX_GRAPH_COMMITS } from '../../../shared/bounded'
+import {
+  type GraphCommit,
+  type GraphLog,
+  type GraphQuery,
+  type GraphRef,
+  type GraphWindowState,
+  layoutGraph,
+  matchesFind,
+  WORKTREE,
+} from '../../../shared/git-graph'
+import { TOOLBAR_HEIGHT, TRAFFIC_LIGHTS_INSET } from '../../../shared/layout'
+import { IS_MAC } from '../../../shared/platform'
+import type { ScmState } from '../../../shared/source-control'
+import { gui } from '../lib/api'
+import { cn } from '../lib/cn'
+import { Input } from '../lib/field'
+import { ChevronDown, ChevronUp, CloudDownload, RefreshCw, Search, X } from '../lib/icons'
+import { useWindowTooltips } from '../lib/tooltips'
+import { Button, IconButton, Spinner, Switch } from '../lib/ui'
+import { IconThemeContext } from '../source-control/file-icon'
+import { BranchFilter } from './branch-filter'
+import { Details } from './details'
+import { formatDate } from './format'
+import { GraphCell, graphWidth, ROW_HEIGHT } from './graph-cell'
+import { RefLabel } from './ref-label'
+
+type Repo = Extract<ScmState, { kind: 'repo' }>
+
+/** The graph column never takes more than this; past it the lanes are cut off */
+const MAX_GRAPH_WIDTH = 360
+/** Rows drawn past the edges of what's in sight, so a quick scroll shows no gap */
+const OVERSCAN = 12
+/** The details pane's height, at first and at its smallest */
+const DETAILS_HEIGHT = 340
+const DETAILS_MIN = 160
+
+/** A row of the table: a commit, or the Uncommitted Changes above HEAD. */
+type Row = GraphCommit
+
+const uncommittedCount = (repo: Repo) =>
+  repo.staged.files.length +
+  repo.staged.more +
+  repo.changes.files.length +
+  repo.changes.more +
+  repo.conflicts.files.length +
+  repo.conflicts.more
+
+/**
+ * The Git Graph window: the project's history as a graph, newest first, with its branches and
+ * tags, as VS Code's Git Graph shows it. Main reads git (main/git-graph-window.ts); this page
+ * only asks and draws. Choosing a commit shows what it changed below.
+ */
+export function GitGraph() {
+  useWindowTooltips()
+  const [win, setWin] = useState<GraphWindowState | null>(null)
+  const [query, setQuery] = useState<GraphQuery>({ refs: null, remotes: true, limit: GRAPH_PAGE })
+  const [log, setLog] = useState<GraphLog | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [failed, setFailed] = useState<string | null>(null)
+  const [selected, setSelected] = useState<string | null>(null)
+
+  useEffect(() => {
+    let live = true
+    const off = gui.onGraphWindow((next) => setWin(next))
+    void gui.getGraph().then((first) => {
+      if (live && first) setWin((had) => had ?? first)
+    })
+    return () => {
+      live = false
+      off()
+    }
+  }, [])
+
+  useEffect(() => {
+    document.title = win ? `Git Graph — ${win.project}` : 'Git Graph'
+  }, [win?.project, win])
+
+  const version = win?.version ?? -1
+  const isRepo = win?.scm.kind === 'repo'
+  useEffect(() => {
+    if (!isRepo || version < 0) return
+    let live = true
+    setLoading(true)
+    gui
+      .graphLog(query)
+      .then((next) => {
+        if (!live) return
+        setLog(next)
+        setFailed(null)
+      })
+      .catch((error: unknown) => {
+        if (live) setFailed(error instanceof Error ? error.message : String(error))
+      })
+      .finally(() => {
+        if (live) setLoading(false)
+      })
+    return () => {
+      live = false
+    }
+  }, [query, version, isRepo])
+
+  const repo = win?.scm.kind === 'repo' ? win.scm : null
+  const dirty = repo ? uncommittedCount(repo) : 0
+  const rows = useMemo<Row[]>(() => {
+    if (!log) return []
+    const showWorktree =
+      dirty > 0 && log.head !== null && log.commits.some((commit) => commit.hash === log.head)
+    if (!showWorktree || !log.head) return log.commits
+    const worktree: Row = {
+      hash: WORKTREE,
+      parents: [log.head],
+      author: '',
+      email: '',
+      date: 0,
+      subject: `Uncommitted Changes (${dirty.toLocaleString()})`,
+    }
+    return [worktree, ...log.commits]
+  }, [log, dirty])
+  const layout = useMemo(() => layoutGraph(rows), [rows])
+  const refsAt = useMemo(() => {
+    const at = new Map<string, GraphRef[]>()
+    for (const ref of log?.refs ?? []) at.set(ref.hash, [...(at.get(ref.hash) ?? []), ref])
+    return at
+  }, [log])
+
+  // The chosen commit goes once it isn't listed (a branch filter, a reset elsewhere).
+  useEffect(() => {
+    if (selected && log && !rows.some((row) => row.hash === selected)) setSelected(null)
+  }, [rows, log, selected])
+
+  const [find, setFind] = useState('')
+  const [found, setFound] = useState(0)
+  const matches = useMemo(
+    () =>
+      find.trim()
+        ? rows.flatMap((row, index) =>
+            row.hash !== WORKTREE && matchesFind(row, refsAt.get(row.hash) ?? [], find)
+              ? [index]
+              : [],
+          )
+        : [],
+    [rows, refsAt, find],
+  )
+  const matchSet = useMemo(() => new Set(matches), [matches])
+  const current = matches.length ? matches[Math.min(found, matches.length - 1)] : undefined
+
+  const table = useRef<HTMLDivElement>(null)
+  const reveal = useCallback((index: number) => {
+    const box = table.current
+    if (!box) return
+    const top = index * ROW_HEIGHT
+    if (top < box.scrollTop) box.scrollTop = top
+    else if (top + ROW_HEIGHT > box.scrollTop + box.clientHeight)
+      box.scrollTop = top + ROW_HEIGHT - box.clientHeight
+  }, [])
+  useEffect(() => {
+    if (current !== undefined) reveal(current)
+  }, [current, reveal])
+  const step = (by: number) => {
+    if (!matches.length) return
+    setFound((at) => (Math.min(at, matches.length - 1) + by + matches.length) % matches.length)
+  }
+
+  const select = (hash: string | null) => {
+    setSelected(hash)
+    const index = hash ? rows.findIndex((row) => row.hash === hash) : -1
+    if (index < 0) return
+    reveal(index)
+    // Drawn once it's in sight: the keyboard follows it, so the arrows go on from there.
+    requestAnimationFrame(() =>
+      table.current?.querySelector<HTMLElement>(`[data-row="${hash}"]`)?.focus(),
+    )
+  }
+
+  const onTableKey = (event: React.KeyboardEvent) => {
+    if (event.key === 'Escape') return setSelected(null)
+    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
+    event.preventDefault()
+    const at = rows.findIndex((row) => row.hash === selected)
+    const next = event.key === 'ArrowDown' ? at + 1 : at < 0 ? 0 : at - 1
+    const row = rows[Math.max(0, Math.min(rows.length - 1, next))]
+    if (row) select(row.hash)
+  }
+
+  const [detailsHeight, setDetailsHeight] = useState(DETAILS_HEIGHT)
+  const selectedRow = selected ? rows.find((row) => row.hash === selected) : undefined
+  const width = Math.min(MAX_GRAPH_WIDTH, graphWidth(layout.lanes))
+
+  return (
+    <IconThemeContext.Provider value={win?.icons ?? 'material'}>
+      <div className="flex h-dvh flex-col bg-canvas text-body text-fg">
+        <header
+          className="drag flex shrink-0 items-center gap-2 border-b-hairline border-line bg-surface pr-3"
+          style={{ height: TOOLBAR_HEIGHT, paddingLeft: IS_MAC ? TRAFFIC_LIGHTS_INSET : 12 }}
+        >
+          <h1 className="shrink-0 font-semibold">Git Graph</h1>
+          {win && <span className="min-w-0 shrink truncate text-muted">{win.project}</span>}
+          {log && (
+            <div className="no-drag flex items-center gap-2 pl-2">
+              <BranchFilter
+                refs={log.refs}
+                remotes={query.remotes}
+                shown={query.refs}
+                onChange={(refs) => setQuery((had) => ({ ...had, refs, limit: GRAPH_PAGE }))}
+              />
+              <label
+                htmlFor="graph-remotes"
+                className="flex items-center gap-1.5 text-small text-muted"
+              >
+                <Switch
+                  id="graph-remotes"
+                  checked={query.remotes}
+                  label="Show remote branches"
+                  disabled={query.refs !== null}
+                  onCheckedChange={(remotes) => setQuery((had) => ({ ...had, remotes }))}
+                />
+                Remote branches
+              </label>
+            </div>
+          )}
+          <div className="flex-1" />
+          {repo && (
+            <div className="no-drag flex items-center gap-1">
+              <Input
+                aria-label="Find commits"
+                placeholder="Find"
+                value={find}
+                className="w-56"
+                leading={<Search className="ml-2 size-3.5 shrink-0 text-subtle" aria-hidden />}
+                trailing={
+                  find ? (
+                    <span className="flex shrink-0 items-center gap-0.5 pr-1 text-caption text-muted tabular-nums">
+                      {matches.length
+                        ? `${Math.min(found, matches.length - 1) + 1} of ${matches.length}`
+                        : 'None'}
+                      <IconButton size="xs" label="Clear" icon={X} onClick={() => setFind('')} />
+                    </span>
+                  ) : undefined
+                }
+                onChange={(event) => {
+                  setFind(event.target.value)
+                  setFound(0)
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') step(event.shiftKey ? -1 : 1)
+                  else if (event.key === 'Escape') setFind('')
+                }}
+              />
+              <IconButton
+                size="sm"
+                label="Previous match"
+                icon={ChevronUp}
+                disabled={!matches.length}
+                onClick={() => step(-1)}
+              />
+              <IconButton
+                size="sm"
+                label="Next match"
+                icon={ChevronDown}
+                disabled={!matches.length}
+                onClick={() => step(1)}
+              />
+              <IconButton
+                size="sm"
+                label="Fetch from remotes"
+                icon={CloudDownload}
+                loading={repo.busy === 'fetch'}
+                disabled={!repo.hasRemote || (repo.busy !== null && repo.busy !== 'fetch')}
+                onClick={() => gui.graphFetch()}
+              />
+              <IconButton
+                size="sm"
+                label="Refresh"
+                icon={RefreshCw}
+                loading={loading}
+                onClick={() => gui.graphRefresh()}
+              />
+            </div>
+          )}
+        </header>
+
+        {!win || (isRepo && !log && !failed) ? (
+          <Centered>
+            <Spinner size="md" />
+          </Centered>
+        ) : !repo ? (
+          <Centered>
+            <p className="text-muted">{notRepo(win.scm)}</p>
+          </Centered>
+        ) : failed && !log ? (
+          <Centered>
+            <p className="max-w-md text-center text-muted">
+              Git couldn’t read the history: {failed}
+            </p>
+          </Centered>
+        ) : log && !rows.length ? (
+          <Centered>
+            <p className="text-muted">No commits yet.</p>
+          </Centered>
+        ) : (
+          <>
+            <div
+              className="grid shrink-0 items-center border-b-hairline border-line bg-surface text-caption font-medium text-muted"
+              style={{ gridTemplateColumns: columns(width), height: 24 }}
+            >
+              <span className="pl-2.5">Graph</span>
+              <span className="pl-2">Description</span>
+              <span className="pl-2">Date</span>
+              <span className="pl-2">Author</span>
+              <span className="pl-2">Commit</span>
+            </div>
+            <Table
+              tableRef={table}
+              rows={rows}
+              layout={layout}
+              width={width}
+              head={log?.head ?? null}
+              branch={log?.branch ?? null}
+              refsAt={refsAt}
+              selected={selected}
+              matches={matchSet}
+              current={current}
+              onSelect={(hash) => select(hash === selected ? null : hash)}
+              onKeyDown={onTableKey}
+              footer={
+                log?.more ? (
+                  <div className="flex justify-center py-3">
+                    <Button
+                      size="sm"
+                      loading={loading}
+                      disabled={query.limit >= MAX_GRAPH_COMMITS}
+                      onClick={() =>
+                        setQuery((had) => ({
+                          ...had,
+                          limit: Math.min(MAX_GRAPH_COMMITS, had.limit + GRAPH_PAGE),
+                        }))
+                      }
+                    >
+                      {query.limit >= MAX_GRAPH_COMMITS
+                        ? `Showing the newest ${MAX_GRAPH_COMMITS.toLocaleString()} commits`
+                        : 'Load More Commits'}
+                    </Button>
+                  </div>
+                ) : null
+              }
+            />
+            {selectedRow && (
+              <Details
+                key={selectedRow.hash}
+                row={selectedRow}
+                color={layout.rows[rows.indexOf(selectedRow)]?.color ?? 0}
+                repo={repo}
+                refs={refsAt.get(selectedRow.hash) ?? []}
+                branch={log?.branch ?? null}
+                height={detailsHeight}
+                onResize={(height) =>
+                  setDetailsHeight(
+                    Math.max(DETAILS_MIN, Math.min(window.innerHeight - 160, Math.round(height))),
+                  )
+                }
+                onSelect={(hash) => select(hash)}
+                listed={(hash) => rows.some((row) => row.hash === hash)}
+                onClose={() => setSelected(null)}
+              />
+            )}
+          </>
+        )}
+      </div>
+    </IconThemeContext.Provider>
+  )
+}
+
+const columns = (graph: number) =>
+  `${graph}px minmax(200px, 1fr) minmax(110px, 150px) minmax(90px, 160px) 76px`
+
+function Centered({ children }: { children: React.ReactNode }) {
+  return <div className="flex flex-1 items-center justify-center p-6">{children}</div>
+}
+
+function notRepo(scm: ScmState) {
+  if (scm.kind === 'untrusted')
+    return 'Trust this folder in the source control panel to see its history.'
+  if (scm.kind === 'no-git') return 'Git wasn’t found on this computer.'
+  if (scm.kind === 'loading') return 'Reading the repository…'
+  return 'This folder isn’t a git repository.'
+}
+
+/** The commits, drawn only as far as they're in sight: a long history scrolls as fast as a short one. */
+function Table({
+  tableRef,
+  rows,
+  layout,
+  width,
+  head,
+  branch,
+  refsAt,
+  selected,
+  matches,
+  current,
+  onSelect,
+  onKeyDown,
+  footer,
+}: {
+  tableRef: React.RefObject<HTMLDivElement | null>
+  rows: Row[]
+  layout: ReturnType<typeof layoutGraph>
+  width: number
+  head: string | null
+  branch: string | null
+  refsAt: Map<string, GraphRef[]>
+  selected: string | null
+  matches: Set<number>
+  current: number | undefined
+  onSelect: (hash: string) => void
+  onKeyDown: (event: React.KeyboardEvent) => void
+  footer: React.ReactNode
+}) {
+  const [view, setView] = useState({ top: 0, height: 800 })
+  useEffect(() => {
+    const box = tableRef.current
+    if (!box) return
+    const update = () => setView({ top: box.scrollTop, height: box.clientHeight })
+    update()
+    const observer = new ResizeObserver(update)
+    observer.observe(box)
+    box.addEventListener('scroll', update, { passive: true })
+    return () => {
+      observer.disconnect()
+      box.removeEventListener('scroll', update)
+    }
+  }, [tableRef])
+  const first = Math.max(0, Math.floor(view.top / ROW_HEIGHT) - OVERSCAN)
+  const last = Math.min(rows.length, Math.ceil((view.top + view.height) / ROW_HEIGHT) + OVERSCAN)
+  const template = columns(width)
+
+  return (
+    <div ref={tableRef} className="min-h-0 flex-1 overflow-y-auto scroll-stable">
+      <div className="relative" style={{ height: rows.length * ROW_HEIGHT }}>
+        {rows.slice(first, last).map((row, i) => {
+          const index = first + i
+          const graph = layout.rows[index]
+          const worktree = row.hash === WORKTREE
+          const refs = refsAt.get(row.hash) ?? []
+          return (
+            <button
+              type="button"
+              key={row.hash}
+              data-row={row.hash}
+              aria-pressed={row.hash === selected}
+              onClick={() => onSelect(row.hash)}
+              onKeyDown={onKeyDown}
+              className={cn(
+                'absolute inset-x-0 grid cursor-default items-center text-left outline-none select-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset',
+                row.hash === selected
+                  ? 'bg-accent-soft'
+                  : index === current
+                    ? 'bg-warning-soft'
+                    : matches.has(index)
+                      ? 'bg-warning-soft/50 hover:bg-hover'
+                      : 'hover:bg-hover',
+              )}
+              style={{ top: index * ROW_HEIGHT, height: ROW_HEIGHT, gridTemplateColumns: template }}
+            >
+              <span className="overflow-hidden">
+                {graph && (
+                  <GraphCell
+                    row={graph}
+                    width={width}
+                    head={row.hash === head}
+                    worktree={worktree}
+                    belowWorktree={index === 1 && rows[0]?.hash === WORKTREE}
+                  />
+                )}
+              </span>
+              <span className="flex min-w-0 items-center gap-1 pl-2">
+                {refs.map((ref) => (
+                  <RefLabel
+                    key={ref.ref}
+                    gitRef={ref}
+                    color={graph?.color ?? 0}
+                    checkedOut={ref.kind === 'head' && ref.name === branch}
+                  />
+                ))}
+                {!branch && row.hash === head && <RefLabel head color={graph?.color ?? 0} />}
+                <span className={cn('min-w-0 truncate', worktree && 'text-muted italic')}>
+                  {row.subject}
+                </span>
+              </span>
+              <span className="truncate pl-2 text-small text-muted">
+                {worktree ? '' : formatDate(row.date)}
+              </span>
+              <span className="truncate pl-2 text-small text-muted" title={row.email}>
+                {row.author}
+              </span>
+              <span className="truncate pl-2 font-mono text-caption text-muted">
+                {worktree ? '*' : row.hash.slice(0, 7)}
+              </span>
+            </button>
+          )
+        })}
+      </div>
+      {footer}
+    </div>
+  )
+}

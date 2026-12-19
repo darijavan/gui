@@ -214,6 +214,12 @@ export function boundedTool<T extends ToolText>(tool: T): T {
 export const MAX_SCM_FILES = 5000
 export const MAX_SCM_DIFF_BYTES = 1024 * 1024
 export const MAX_COMMIT_MESSAGE = 64 * 1024
+/**
+ * The Git Graph window (main/git-graph-window.ts): commits read at a time as it scrolls on
+ * (Load More), and the most it lists, however far it's scrolled.
+ */
+export const GRAPH_PAGE = 300
+export const MAX_GRAPH_COMMITS = 10_000
 
 /** Phone screen frames sent to the page that draws them and not yet drawn (main/device/frames.ts). */
 export const MAX_DEVICE_FRAMES_IN_FLIGHT = 4

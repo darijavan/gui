@@ -16,6 +16,7 @@ import {
   placeFloatingRect,
 } from './chat-presentation'
 import { dockTarget, existingDockTarget } from './dock-target'
+import { openGitGraph } from './git-graph-window'
 import { Flight, prefersReducedMotion } from './panel-flight'
 import { type ChatSize, getPrefs, setPrefs } from './prefs'
 import type { ProjectResources } from './project-resources'
@@ -705,6 +706,13 @@ export class SourceControlPanel {
     })
   }
 
+  /** The project's Git Graph window: its history as a graph, beside the project's window. */
+  openGraph() {
+    const scm = this.source()
+    const project = this.tab.state.project
+    if (scm && project) openGitGraph(scm, project.name)
+  }
+
   /** The panel's "…": the actions with no button of their own. */
   moreMenu(at: Point) {
     const scm = this.scm
@@ -725,6 +733,7 @@ export class SourceControlPanel {
     this.popup(
       [
         { label: 'Refresh', click: () => void scm.refresh() },
+        { label: 'Open Git Graph', click: () => this.openGraph() },
         { type: 'separator' },
         {
           label: 'View as Tree',

@@ -113,6 +113,7 @@ export default defineConfig({
           pick: resolve('src/renderer/pick.html'),
           guides: resolve('src/renderer/guides.html'),
           'source-control': resolve('src/renderer/source-control.html'),
+          'git-graph': resolve('src/renderer/git-graph.html'),
         },
       },
     },

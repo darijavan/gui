@@ -4,6 +4,7 @@ import type { ChatTurnUpdate } from './chat-transport'
 import type { DevicePoint, DeviceRect } from './coords'
 import type { DeviceInput, PreviewTarget } from './device'
 import type { FindCommand, FindResult } from './find'
+import type { CommitDetails, GraphDiff, GraphLog, GraphQuery, GraphWindowState } from './git-graph'
 import type { GitHubState } from './github'
 import type { GuiSound } from './sounds'
 import type { ScmDiff, ScmGroup, ScmPanelState, ScmTarget } from './source-control'
@@ -126,6 +127,11 @@ export const Invoke = {
   getScm: 'scm:get',
   scmDiff: 'scm:diff',
   scmBranchMenu: 'scm:branch-menu',
+  getGraph: 'graph:get',
+  graphLog: 'graph:log',
+  graphCommit: 'graph:commit',
+  graphDiff: 'graph:diff',
+  graphWorktreeDiff: 'graph:worktree-diff',
 } as const
 
 /** Renderer → main, fire and forget */
@@ -305,6 +311,10 @@ export const Send = {
   scmDrag: 'scm:drag',
   scmEndDrag: 'scm:drag-end',
   scmToggleDock: 'scm:toggle-dock',
+  /** The source control panel's Git Graph button: the project's Git Graph window */
+  openGitGraph: 'scm:open-graph',
+  graphRefresh: 'graph:refresh',
+  graphFetch: 'graph:fetch',
   showSidebarTab: 'sidebar:show-tab',
 } as const
 
@@ -360,6 +370,8 @@ export const Events = {
   playSound: 'sound:play',
   /** The source control panel's repo and place (`ScmPanelState`) */
   scmPanel: 'scm:panel',
+  /** The Git Graph window's project and repo (`GraphWindowState`) */
+  graphWindow: 'graph:window',
 } as const
 
 /** What a menu in main asks the board to do: rename a frame or the canvas in place, zoom to fit. */
@@ -779,6 +791,24 @@ export interface GuiApi {
   scmEndDrag(velocity: Point): void
   /** The sidebar floats, or the floating panel docks */
   scmToggleDock(): void
+  /** The project's Git Graph window, opened or brought to the front */
+  openGitGraph(): void
+
+  /**
+   * The Git Graph window's page (main/git-graph-window.ts), from that page only: reading the
+   * history, never changing it.
+   */
+  getGraph(): Promise<GraphWindowState | null>
+  onGraphWindow(cb: (state: GraphWindowState) => void): Unsubscribe
+  /** The commits asked for, with every branch and tag; null with no repo to read */
+  graphLog(query: GraphQuery): Promise<GraphLog | null>
+  graphCommit(hash: string): Promise<CommitDetails | null>
+  /** A file's diff in a commit, against its first parent */
+  graphDiff(hash: string, path: string): Promise<GraphDiff | null>
+  /** An uncommitted file's diff, as the source control panel shows it */
+  graphWorktreeDiff(path: string, group: ScmGroup): Promise<ScmDiff | null>
+  graphRefresh(): void
+  graphFetch(): void
   /** The sidebar the chat and source control share shows `which` tab in front */
   showSidebarTab(which: 'chat' | 'scm'): void
   /** Remembers how tall the user made the drawer's terminal area (`WindowState.drawerHeight`) */

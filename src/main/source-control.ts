@@ -2,6 +2,22 @@ import { EventEmitter } from 'node:events'
 import { open, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { MAX_COMMIT_MESSAGE, MAX_SCM_DIFF_BYTES } from '../shared/bounded'
+import {
+  boundedCommitFiles,
+  type CommitDetails,
+  DETAILS_FORMAT,
+  diffBody,
+  type GraphDiff,
+  type GraphLog,
+  type GraphQuery,
+  type GraphRef,
+  LOG_FORMAT,
+  parseCommitFiles,
+  parseDetails,
+  parseLog,
+  parseRefs,
+  REFS_FORMAT,
+} from '../shared/git-graph'
 import { IS_WINDOWS } from '../shared/platform'
 import {
   boundedFiles,
@@ -88,7 +104,7 @@ const chunk = <T>(items: T[]) =>
 const plural = (count: number, one: string, many = `${one}s`) =>
   `${count.toLocaleString('en-US')} ${count === 1 ? one : many}`
 
-export class SourceControl extends EventEmitter<{ change: [state: ScmState] }> {
+export class SourceControl extends EventEmitter<{ change: [state: ScmState]; dispose: [] }> {
   private current: ScmState = { kind: 'loading' }
   /** The work tree's top folder and its git folder, once found */
   private repo: { top: string; gitDir: string } | null = null
@@ -116,8 +132,14 @@ export class SourceControl extends EventEmitter<{ change: [state: ScmState] }> {
     return this.current
   }
 
+  get isDisposed() {
+    return this.disposed
+  }
+
   dispose() {
+    if (this.disposed) return
     this.disposed = true
+    this.emit('dispose')
     this.removeAllListeners()
   }
 
@@ -456,6 +478,141 @@ export class SourceControl extends EventEmitter<{ change: [state: ScmState] }> {
   }
 
   /**
+   * The repo for the Git Graph window's reads: found (and trusted) by the last refresh, or by
+   * one now. Null when it isn't a repo, isn't trusted, or this opening is over.
+   */
+  private async graphRepo(): Promise<{ top: string; gitDir: string } | null> {
+    if (this.disposed) return null
+    if (!this.repo || this.current.kind !== 'repo') await this.refresh()
+    if (this.disposed || this.current.kind !== 'repo') return null
+    return this.repo
+  }
+
+  /** Every branch, remote branch and tag. */
+  async graphRefs(): Promise<GraphRef[]> {
+    const repo = await this.graphRepo()
+    if (!repo) return []
+    const result = await this.git(repo.top, [
+      'for-each-ref',
+      `--format=${REFS_FORMAT}`,
+      'refs/heads',
+      'refs/remotes',
+      'refs/tags',
+    ])
+    return result.code === 0 ? parseRefs(result.stdout) : []
+  }
+
+  /**
+   * What changes when a branch, tag or HEAD moves: the Git Graph window reads the log again
+   * when it does. Null when there's no repo to read.
+   */
+  async graphVersion(): Promise<string | null> {
+    const repo = await this.graphRepo()
+    if (!repo) return null
+    const [refs, head] = await Promise.all([
+      this.git(repo.top, ['for-each-ref', '--format=%(objectname) %(refname)']),
+      this.git(repo.top, ['rev-parse', '-q', '--verify', 'HEAD']),
+    ])
+    return `${head.stdout.trim()}\n${refs.stdout}`
+  }
+
+  /**
+   * The history the Git Graph window shows: newest first, children before their parents, of
+   * the refs asked for (only ones the repo has), or of every branch, tag and HEAD.
+   */
+  async log(query: GraphQuery): Promise<GraphLog | null> {
+    const repo = await this.graphRepo()
+    if (!repo) return null
+    const [refs, head, branch] = await Promise.all([
+      this.graphRefs(),
+      this.git(repo.top, ['rev-parse', '-q', '--verify', 'HEAD']),
+      this.git(repo.top, ['symbolic-ref', '--short', '-q', 'HEAD']),
+    ])
+    const headHash = head.code === 0 ? head.stdout.trim() || null : null
+    const known = new Set(refs.map((ref) => ref.ref))
+    const asked = query.refs?.filter((ref) => known.has(ref)) ?? []
+    // Every ref given is one git listed, so none can read as an option.
+    const revs = asked.length
+      ? asked
+      : [
+          '--branches',
+          '--tags',
+          ...(query.remotes ? ['--remotes'] : []),
+          ...(headHash ? ['HEAD'] : []),
+        ]
+    if (!headHash && !refs.length)
+      return { commits: [], refs, head: null, branch: branch.stdout.trim() || null, more: false }
+    const result = await this.git(repo.top, [
+      'log',
+      '--date-order',
+      '--no-color',
+      `--format=${LOG_FORMAT}`,
+      `--max-count=${query.limit + 1}`,
+      ...revs,
+      '--',
+    ])
+    if (result.code !== 0) throw new Error(scmError(result.out).message)
+    const commits = parseLog(result.stdout)
+    return {
+      commits: commits.slice(0, query.limit),
+      refs,
+      head: headHash,
+      branch: branch.code === 0 ? branch.stdout.trim() || null : null,
+      more: commits.length > query.limit,
+    }
+  }
+
+  /** A commit's message, who made it and when, and the files it changed against its first parent. */
+  async commitDetails(hash: string): Promise<CommitDetails | null> {
+    const repo = await this.graphRepo()
+    if (!repo) return null
+    const shown = await this.git(repo.top, [
+      'show',
+      '-s',
+      '--no-color',
+      `--format=${DETAILS_FORMAT}`,
+      hash,
+      '--',
+    ])
+    const details = shown.code === 0 ? parseDetails(shown.stdout) : null
+    if (!details) return null
+    const files = await this.commitFiles(repo.top, hash, details.parents[0] ?? null)
+    return { ...details, ...boundedCommitFiles(files) }
+  }
+
+  private async commitFiles(top: string, hash: string, parent: string | null) {
+    const trees = parent ? [parent, hash] : ['--root', hash]
+    const base = ['diff-tree', '--no-commit-id', '-r', '-M', '-z']
+    const [names, counts] = await Promise.all([
+      this.git(top, [...base, '--name-status', ...trees, '--']),
+      this.git(top, [...base, '--numstat', ...trees, '--']),
+    ])
+    return names.code === 0 ? parseCommitFiles(names.stdout, counts.stdout) : []
+  }
+
+  /**
+   * One file's diff in a commit, against its first parent; only a file the commit changed.
+   * Cut short at MAX_SCM_DIFF_BYTES.
+   */
+  async commitDiff(hash: string, path: string): Promise<GraphDiff | null> {
+    const repo = await this.graphRepo()
+    if (!repo) return null
+    const parents = await this.git(repo.top, ['rev-list', '--parents', '-n', '1', hash, '--'])
+    if (parents.code !== 0) return null
+    const parent = parents.stdout.trim().split(' ')[1] ?? null
+    const file = (await this.commitFiles(repo.top, hash, parent)).find((each) => each.path === path)
+    if (!file) return null
+    const paths = file.from ? [file.from, file.path] : [file.path]
+    const flags = ['--no-color', '--no-ext-diff', '--no-textconv', '-M']
+    // The first commit has no parent to compare with: show prints it whole.
+    const args = parent
+      ? ['diff', ...flags, parent, hash, '--', ...paths]
+      : ['show', ...flags, '--format=', hash, '--', ...paths]
+    const result = await this.git(repo.top, args, { maxBuffer: MAX_SCM_DIFF_BYTES })
+    return diffBody(result.stdout, result.truncated)
+  }
+
+  /**
    * A listed file's diff in `group`, as git prints it from its first hunk; a new file's is all
    * its lines, added. Cut short at MAX_SCM_DIFF_BYTES.
    */
@@ -470,16 +627,7 @@ export class SourceControl extends EventEmitter<{ change: [state: ScmState] }> {
     const result = await this.git(repo.top, [...args, '--', ...paths], {
       maxBuffer: MAX_SCM_DIFF_BYTES,
     })
-    const out = result.stdout
-    const binary = /^Binary files .* differ$/m.test(out)
-    const start = out.search(/^@@/m)
-    return {
-      path,
-      group,
-      text: binary || start < 0 ? '' : out.slice(start),
-      binary,
-      truncated: result.truncated,
-    }
+    return { path, group, ...diffBody(result.stdout, result.truncated) }
   }
 
   private async newFileDiff(top: string, file: ScmFile): Promise<ScmDiff> {
