@@ -15,7 +15,6 @@ import { track } from './analytics'
 import type { SignInResult } from './analytics-queue'
 import { replaceFile } from './atomic-file'
 import { openExternal } from './desktop-open'
-import { officialBuild } from './official-build'
 import { NO_KEYRING, secureStorageProblem } from './secure-storage'
 
 declare const __GUI_ACCOUNTS_URL__: string
@@ -68,15 +67,15 @@ function configured() {
 
 /**
  * Read from the file alone, so the start screen knows at once and without a Keychain prompt.
- * Only official releases require an account; a build from source can still sign in from
- * Settings. Unpackaged builds started with GUI_ACCOUNT_REQUIRED=1 (the account tests) ask too.
+ * An account is optional: Gui opens projects without one, and signing in from Settings adds
+ * what needs it (cloning through Gui's GitHub App). Only unpackaged builds started with
+ * GUI_ACCOUNT_REQUIRED=1 (the account tests) still wait for one.
  */
 export function accountState(): AccountState {
   const service = configured()
   return {
     configured: service,
-    required:
-      service && (officialBuild || (!app.isPackaged && process.env.GUI_ACCOUNT_REQUIRED === '1')),
+    required: service && !app.isPackaged && process.env.GUI_ACCOUNT_REQUIRED === '1',
     signedIn: sessionInMemory !== null || existsSync(sessionFile()),
     note: noKeyring ? NO_KEYRING : null,
   }
