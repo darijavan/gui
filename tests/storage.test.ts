@@ -1,7 +1,10 @@
 import { expect, mock, spyOn, test } from 'bun:test'
+import { ELECTRON_EXPORTS } from './electron-stand-in'
 
 const cleared: string[] = []
 mock.module('electron', () => ({
+  // The rest as every test has them: what storage imports loads more of Electron than this.
+  ...ELECTRON_EXPORTS,
   session: {
     fromPartition: (name: string) => ({
       clearStorageData: async () => {

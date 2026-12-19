@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { findSkills, parseSkill, withSkills } from '../src/main/skills'
 import { linkDirSync } from './symlinks'
 
@@ -39,6 +39,21 @@ describe('parseSkill', () => {
   })
 })
 
+/**
+ * OpenCode looks for skills in every folder above the project, up to `/`. Where the temp
+ * folder is inside the user's own home (Windows: AppData\Local\Temp), that walk reaches their
+ * real skills, and what these tests expect isn't all it finds: they're left out there.
+ */
+const SKILLS_ABOVE_TEMP = (() => {
+  for (let folder = tmpdir(); ; folder = dirname(folder)) {
+    for (const dir of ['.opencode/skills', '.opencode/skill', '.agents/skills', '.claude/skills'])
+      if (existsSync(join(folder, dir))) return true
+    if (dirname(folder) === folder) return false
+  }
+})()
+/** A test of OpenCode's walk up from the project, which needs no skills above the temp folder */
+const walksUp = test.skipIf(SKILLS_ABOVE_TEMP)
+
 describe('findSkills', () => {
   let base: string
   let home: string
@@ -62,7 +77,7 @@ describe('findSkills', () => {
 
   afterEach(() => rmSync(base, { recursive: true, force: true }))
 
-  test("OpenCode: the project's folders and every folder above, then the user's", async () => {
+  walksUp("OpenCode: the project's folders and every folder above, then the user's", async () => {
     skill(join(project, '.opencode', 'skills'), 'local')
     skill(join(project, '.opencode', 'skill'), 'singular')
     skill(join(home, 'code', 'repo', '.agents', 'skills'), 'repo-wide')
@@ -80,24 +95,34 @@ describe('findSkills', () => {
     ])
   })
 
-  test('OpenCode: the folder is the ID, nested folders count, and it’s named in words', async () => {
-    skill(join(project, '.opencode', 'skills'), 'motion', '---\nname: Motion\ndescription: d\n---')
-    skill(join(project, '.opencode', 'skills', 'design'), 'colors', '# no frontmatter')
-    expect(await findSkills('opencode', project, home, {})).toEqual([
-      { name: 'colors', description: '', hint: null, skill: true },
-      { name: 'motion', description: 'd', hint: null, skill: true },
-    ])
-  })
+  walksUp(
+    'OpenCode: the folder is the ID, nested folders count, and it’s named in words',
+    async () => {
+      skill(
+        join(project, '.opencode', 'skills'),
+        'motion',
+        '---\nname: Motion\ndescription: d\n---',
+      )
+      skill(join(project, '.opencode', 'skills', 'design'), 'colors', '# no frontmatter')
+      expect(await findSkills('opencode', project, home, {})).toEqual([
+        { name: 'colors', description: '', hint: null, skill: true },
+        { name: 'motion', description: 'd', hint: null, skill: true },
+      ])
+    },
+  )
 
-  test('OpenCode: its own folders win over .agents, then .claude, and .claude can be off', async () => {
-    skill(join(project, '.claude', 'skills'), 'review', '---\ndescription: claude\n---')
-    skill(join(home, '.agents', 'skills'), 'review', '---\ndescription: agents\n---')
-    expect((await findSkills('opencode', project, home, {}))[0]?.description).toBe('agents')
-    skill(join(project, '.claude', 'skills'), 'claude-only')
-    expect(await names('opencode', { OPENCODE_DISABLE_CLAUDE_CODE_SKILLS: '1' })).toEqual([
-      'review',
-    ])
-  })
+  walksUp(
+    'OpenCode: its own folders win over .agents, then .claude, and .claude can be off',
+    async () => {
+      skill(join(project, '.claude', 'skills'), 'review', '---\ndescription: claude\n---')
+      skill(join(home, '.agents', 'skills'), 'review', '---\ndescription: agents\n---')
+      expect((await findSkills('opencode', project, home, {}))[0]?.description).toBe('agents')
+      skill(join(project, '.claude', 'skills'), 'claude-only')
+      expect(await names('opencode', { OPENCODE_DISABLE_CLAUDE_CODE_SKILLS: '1' })).toEqual([
+        'review',
+      ])
+    },
+  )
 
   test('fx: its folders up to below home, written as $name', async () => {
     skill(join(project, 'skills'), 'bare')
@@ -121,7 +146,7 @@ describe('findSkills', () => {
     ])
   })
 
-  test('follows a symlinked skill folder', async () => {
+  walksUp('follows a symlinked skill folder', async () => {
     skill(join(base, 'shared'), 'linked')
     mkdirSync(join(home, '.agents', 'skills'), { recursive: true })
     linkDirSync(join(base, 'shared', 'linked'), join(home, '.agents', 'skills', 'linked'))

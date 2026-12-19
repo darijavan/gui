@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, mock, test } from 'bun:test'
+import { afterAll, beforeAll, describe, expect, mock, setDefaultTimeout, test } from 'bun:test'
 import { createHash } from 'node:crypto'
 import {
   chmodSync,
@@ -20,6 +20,10 @@ import { dirname, join } from 'node:path'
 import { execFileSync } from '../src/main/process'
 import { MAX_CHECKPOINT_FILE_BYTES } from '../src/shared/bounded'
 import { CAN_SYMLINK_FILES, linkDirSync } from './symlinks'
+
+// These run git many times a test, and starting git takes several times longer on Windows:
+// past bun's 5 seconds there, without anything being wrong.
+if (process.platform === 'win32') setDefaultTimeout(30_000)
 
 // Checkpoints (docs/architecture.md): "before and after every turn the working tree is
 // snapshotted into a shadow git repo under the app's data folder (your `.git` is never

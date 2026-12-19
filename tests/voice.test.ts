@@ -720,7 +720,9 @@ describe('when it can’t hear', () => {
 const dir = await mkdtemp(join(tmpdir(), 'gui-voice-'))
 afterAll(() => rm(dir, { recursive: true, force: true }))
 
-describe('the transcriber', () => {
+// Stand-ins for the transcriber are shell scripts, as the real one is a macOS helper: Windows
+// runs neither.
+describe.skipIf(process.platform === 'win32')('the transcriber', () => {
   async function helper(name: string, script: string) {
     const file = join(dir, name)
     await writeFile(file, `#!/bin/sh\n${script}\n`)
