@@ -192,6 +192,7 @@ const api: GuiApi = {
   scmDrag: send(Send.scmDrag),
   scmEndDrag: send(Send.scmEndDrag),
   scmToggleDock: send(Send.scmToggleDock),
+  showSidebarTab: send(Send.showSidebarTab),
   setDrawerHeight: send(Send.setDrawerHeight),
   focusPreview: send(Send.focusPreview),
   showLogs: send(Send.showLogs),

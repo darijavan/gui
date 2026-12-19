@@ -174,6 +174,7 @@ function createPanelHarness({
     setSidebarSide: () => {},
     setTrafficLights: () => {},
     setTabRow: () => {},
+    setGrouped: () => {},
     setPopped: () => {},
   }
 
@@ -216,6 +217,8 @@ function createPanelHarness({
       panel.layoutChat()
     },
     chatPlaced: () => {},
+    chatBehind: false,
+    sidebarGrouped: false,
     focusPage() {
       focusPageCalls++
       chatFocused = false

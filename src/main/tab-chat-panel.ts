@@ -97,6 +97,10 @@ export interface ChatPanelOwner {
   chatPlaced(): void
   /** Returns keyboard focus from the bubble back to the page, picker overlay, or window. */
   focusPage(): void
+  /** The docked chat is behind source control's tab in the sidebar they share */
+  readonly chatBehind: boolean
+  /** The docked chat shares its sidebar with source control, as tabs */
+  readonly sidebarGrouped: boolean
 }
 
 /**
@@ -235,7 +239,12 @@ export class ChatPanel {
     const { tab } = this
     if (tab.disposed || !tab.host.isActive(tab)) return false
     if (this.popout) return !this.popout.isDestroyed() && this.popout.isFocused()
-    return tab.host.win.isFocused() && this.chatShown && !this.bubbled
+    return (
+      tab.host.win.isFocused() &&
+      this.chatShown &&
+      !this.bubbled &&
+      !(this.docked && tab.chatBehind)
+    )
   }
 
   /** The chat is on screen in some form, popped out included, so its turns can be seen. */
@@ -1049,7 +1058,8 @@ export class ChatPanel {
     // Hidden, the sidebar stays on screen until it has slid out of the window.
     const leaving = !showChat && this.docked && !!this.dockSlide?.leaving
     const docked = (showChat || leaving) && this.docked
-    const covered = this.tab.host.sheetShown
+    // Behind source control's tab, it's out of sight in the sidebar they share.
+    const covered = this.tab.host.sheetShown || (docked && this.tab.chatBehind)
     if (!showChat || docked) {
       // Hidden or docked under the pointer: nothing follows it now. A press on the sidebar's
       // header (`pull`) waits on.
@@ -1073,6 +1083,7 @@ export class ChatPanel {
     )
     // Taller chrome than the toolbar alone: the tab row is showing beside the sidebar.
     this.tab.resources.chat?.setTabRow(docked && this.tab.host.chromeHeight > TOOLBAR_HEIGHT)
+    this.tab.resources.chat?.setGrouped(docked && this.tab.sidebarGrouped)
     if (docked) {
       if (this.shape) return this.placeShape(contentWidth, contentHeight)
       const dockWidth = this.dockedWidth()

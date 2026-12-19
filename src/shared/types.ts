@@ -1320,6 +1320,8 @@ export interface ChatMeta {
    * under it as tall as the toolbar, so their edges line up across the window
    */
   tabRow: boolean
+  /** Sharing its sidebar with source control, as tabs: its header shows them */
+  grouped: boolean
   /** Popped out into a window of its own, which it fills */
   popped: boolean
   /** Turns the pending redo would bring back; empty when there's nothing to redo */

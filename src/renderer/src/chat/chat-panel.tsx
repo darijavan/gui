@@ -43,6 +43,7 @@ import {
 import { animateFade, animateSpring, motionMs, prefersReducedMotion } from '../lib/motion'
 import { CORNER_CLASS, DOCKED_CLASS, EDGE_CLASS, RESIZE_STEP } from '../lib/panel-edges'
 import { createPostDragClickGuard, dragWithSlop, trackDrag } from '../lib/pointer-drag'
+import { SidebarTabs } from '../lib/sidebar-tabs'
 import { Badge, StatusDot } from '../lib/status'
 import { PanelHeader } from '../lib/surface'
 import { useWindowTooltips } from '../lib/tooltips'
@@ -751,7 +752,12 @@ function Header({ meta, shaping = false }: { meta: ChatMeta; shaping?: boolean }
       <div className="flex min-w-0 flex-1 items-center gap-1.5">
         {/* A title, not a control, and part of the drag area (so no tooltip): the model
             button's tooltip and picker name the agent in full. */}
-        <h2 className="min-w-0 truncate text-body font-medium text-fg">{meta.agentName}</h2>
+        {/* Sharing the sidebar with source control: their tabs, in place of the title. */}
+        {meta.grouped && meta.docked && !meta.popped ? (
+          <SidebarTabs active="chat" />
+        ) : (
+          <h2 className="min-w-0 truncate text-body font-medium text-fg">{meta.agentName}</h2>
+        )}
         {meta.modeName && !meta.modeIsUsual && (
           // Out of the title bar's drag area, or its tooltip never shows.
           <Badge title={meta.modeName} className="no-drag">

@@ -436,6 +436,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
       sidebarSide: getPrefs().chatSidebarSide,
       trafficLights: false,
       tabRow: false,
+      grouped: false,
       popped: false,
       redoTurnIds: saved?.redo?.turnIds ?? [],
       retryTurnId: null,
@@ -771,6 +772,10 @@ export class ChatController extends EventEmitter<ChatEvents> {
 
   setTabRow(tabRow: boolean) {
     if (tabRow !== this.meta.tabRow) this.patchMeta({ tabRow })
+  }
+
+  setGrouped(grouped: boolean) {
+    if (grouped !== this.meta.grouped) this.patchMeta({ grouped })
   }
 
   setSidebarSide(sidebarSide: 'left' | 'right') {

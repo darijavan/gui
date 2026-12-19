@@ -50,6 +50,7 @@ import {
 } from '../lib/icons'
 import { CORNER_CLASS, DOCKED_CLASS, EDGE_CLASS, RESIZE_STEP } from '../lib/panel-edges'
 import { trackDrag } from '../lib/pointer-drag'
+import { SidebarTabs } from '../lib/sidebar-tabs'
 import { PanelHeader } from '../lib/surface'
 import { useWindowTooltips } from '../lib/tooltips'
 import { Button, IconButton, Spinner, TIGHT_HIT_AREA } from '../lib/ui'
@@ -196,7 +197,11 @@ function Header({ panel, docked }: { panel: ScmPanelState | null; docked: boolea
         }
       >
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
-          <h2 className="shrink-0 font-medium">Source Control</h2>
+          {panel?.grouped && docked ? (
+            <SidebarTabs active="scm" />
+          ) : (
+            <h2 className="shrink-0 font-medium">Source Control</h2>
+          )}
           {repo && <BranchButton repo={repo} onCreate={() => setNaming(true)} />}
         </div>
       </PanelHeader>

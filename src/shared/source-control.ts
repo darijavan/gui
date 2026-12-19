@@ -111,6 +111,8 @@ export interface ScmPanelState {
   side: 'left' | 'right'
   /** The window's sidebar; otherwise a panel floating over the canvas */
   docked: boolean
+  /** Sharing the chat's sidebar, as tabs: the header shows them */
+  grouped: boolean
   /** The window's traffic lights are in the panel's header (a Mac, docked on the left) */
   trafficLights: boolean
   /** The tab row shows beside the panel: its header is as tall */

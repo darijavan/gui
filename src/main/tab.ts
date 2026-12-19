@@ -851,7 +851,7 @@ export class ProjectTab implements ChatPanelOwner {
       sidebarSide: getPrefs().chatSidebarSide,
       scmVisible: false,
       scmWidth: 0,
-      scmSide: getPrefs().chatSidebarSide === 'left' ? 'right' : 'left',
+      scmSide: getPrefs().scmSidebarSide,
       drawer: closedDrawer(),
       recent: recentSoFar(),
       home: app.getPath('home'),
@@ -1283,6 +1283,7 @@ export class ProjectTab implements ChatPanelOwner {
         sidebarSide: getPrefs().chatSidebarSide,
         trafficLights: false,
         tabRow: false,
+        grouped: false,
         popped: false,
         redoTurnIds: [],
         retryTurnId: null,
@@ -6022,7 +6023,30 @@ export class ProjectTab implements ChatPanelOwner {
 
   /** ⌘B and the toolbar's chat button: shows or hides the chat, in whichever form it takes. */
   toggleChat() {
-    this.panel.toggleChat()
+    // Behind source control in their shared sidebar: ⌘B brings it to the front, not away.
+    if (this.scmPanel.covers) this.scmPanel.showTab('chat')
+    else this.panel.toggleChat()
+  }
+
+  /** The chat's sidebar, while it shows: its edge and width, which source control can share */
+  chatSidebar(): { side: 'left' | 'right'; width: number } | null {
+    return this.panel.sidebarShown
+      ? { side: getPrefs().chatSidebarSide, width: this.panel.dockedWidth() }
+      : null
+  }
+
+  /** The chat's sidebar is behind source control's tab in the sidebar they share. */
+  get chatBehind() {
+    return this.scmPanel.covers
+  }
+
+  get sidebarGrouped() {
+    return this.scmPanel.grouped
+  }
+
+  /** The sidebar the chat shares with source control shows `which` tab. */
+  showSidebarTab(which: 'chat' | 'scm') {
+    this.scmPanel.showTab(which)
   }
 
   /**
@@ -6030,6 +6054,7 @@ export class ProjectTab implements ChatPanelOwner {
    * its bubble, or ending a pick). It never hides the chat: ⌘B does (`toggleChat`).
    */
   focusMessageBox() {
+    if (this.scmPanel.covers) this.scmPanel.showTab('chat')
     this.panel.focusMessageBox()
   }
 
@@ -6397,7 +6422,13 @@ export class ProjectTab implements ChatPanelOwner {
   showTooltip(sender: WebContents, request: TooltipRequest) {
     const inChat = sender === this.chatView.webContents
     const win = inChat ? (this.panel.popoutWindow ?? this.host.win) : this.host.win
-    const offset = inChat && !this.panel.popoutWindow ? this.chatView.getBounds() : { x: 0, y: 0 }
+    // From a panel's own page, its view's place in the window: the chat's, or source control's.
+    const offset =
+      inChat && !this.panel.popoutWindow
+        ? this.chatView.getBounds()
+        : this.scmPanel.owns(sender)
+          ? this.scmPanel.view.getBounds()
+          : { x: 0, y: 0 }
     windowTooltip(win).show({
       ...request,
       anchor: {

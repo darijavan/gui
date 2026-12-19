@@ -1672,6 +1672,10 @@ function registerIpc() {
     panel.endDrag(isPoint(velocity) ? velocity : undefined),
   )
   onScm(Send.scmToggleDock, (panel) => panel.toggleDock())
+  // From either page in the sidebar they share: the chat's, or source control's.
+  on(Send.showSidebarTab, (tab, which) => {
+    if (which === 'chat' || which === 'scm') tab.showSidebarTab(which)
+  })
   const scmPanelFor = (event: IpcMainInvokeEvent) => {
     const tab = tabFor(event)
     return tab?.ownsSourceControl(event.sender) ? tab.scmPanel : null

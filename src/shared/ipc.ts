@@ -305,6 +305,7 @@ export const Send = {
   scmDrag: 'scm:drag',
   scmEndDrag: 'scm:drag-end',
   scmToggleDock: 'scm:toggle-dock',
+  showSidebarTab: 'sidebar:show-tab',
 } as const
 
 /** The most a single `writeTerminal` carries; the drawer sends longer pastes in pieces. */
@@ -778,6 +779,8 @@ export interface GuiApi {
   scmEndDrag(velocity: Point): void
   /** The sidebar floats, or the floating panel docks */
   scmToggleDock(): void
+  /** The sidebar the chat and source control share shows `which` tab in front */
+  showSidebarTab(which: 'chat' | 'scm'): void
   /** Remembers how tall the user made the drawer's terminal area (`WindowState.drawerHeight`) */
   setDrawerHeight(height: number): void
   /** The keyboard to the preview: the drawer hid while it had it, so it isn't left nowhere */

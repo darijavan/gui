@@ -54,17 +54,25 @@ export interface SourceControlOwner {
   readonly state: TabState
   patch(patch: Partial<TabState>): void
   layout(): void
+  /** The chat's sidebar, while it shows: its edge and width */
+  chatSidebar(): { side: DockSide; width: number } | null
+  /** Shared, the sidebar's width is the chat's: resizing it resizes the chat's */
+  resizeChat(edge: PanelEdge, dx: number, dy: number): void
+  endResizeChat(): void
 }
 
+type DockSide = 'left' | 'right'
+
 /**
- * The source control panel: its own page in a view of its own, like the chat's, docked at the
- * window's edge opposite the chat's sidebar. It shows the project's git repository (main's
+ * The source control panel: its own page in a view of its own, like the chat's: docked at
+ * either edge of the window, or floating. Docked at the chat sidebar's edge, the two share
+ * that sidebar as tabs, one in front. It shows the project's git repository (main's
  * SourceControl, one per opening) and reads it again every few seconds while it's in sight.
  */
 export class SourceControlPanel {
   readonly view: WebContentsView
   private width = getPrefs().scmSidebarWidth
-  private resizing: 'docked' | 'floating' | null = null
+  private resizing: 'docked' | 'floating' | 'chat' | null = null
   /** The window's sidebar; otherwise it floats over the canvas, like the chat's panel */
   private docked = getPrefs().scmSidebar
   /** Floating, where it sits: by one of its corners, from the canvas's same corner */
@@ -76,8 +84,14 @@ export class SourceControlPanel {
   private dragging: { pointer: Point; grab: Point } | null = null
   /** Pressed on the sidebar's header, where, and where the pointer is: not yet pulled off */
   private pull: { from: Point; pointer: Point } | null = null
-  /** Let go now, it docks: the target shows at its edge */
-  private dropping = false
+  /** Let go now, it docks at this edge: the target shows there */
+  private dropping: DockSide | null = null
+  /** Sharing the chat's sidebar, the tab in front */
+  front: 'chat' | 'scm' = 'scm'
+  /** Shared at the last layout: the tab of whichever joined the other comes to the front */
+  private wasGrouped = false
+  /** Source control is joining the chat's sidebar now (shown, or docked there) */
+  private joining = false
   private poll: NodeJS.Timeout | null = null
   /** The opening whose SourceControl the page hears, and how to stop hearing it */
   private watching: { scm: SourceControl; off: () => void } | null = null
@@ -115,9 +129,27 @@ export class SourceControlPanel {
     )
   }
 
-  /** Opposite the chat's sidebar, so the two never share an edge. */
-  side(): 'left' | 'right' {
-    return getPrefs().chatSidebarSide === 'left' ? 'right' : 'left'
+  /** The window's edge it docks at. */
+  side(): DockSide {
+    return getPrefs().scmSidebarSide
+  }
+
+  /** Docked at the chat sidebar's edge while both show: they share it, as tabs. */
+  get grouped() {
+    return this.shown && this.docked && this.tab.chatSidebar()?.side === this.side()
+  }
+
+  /** In front of the chat in the sidebar they share. */
+  get covers() {
+    return this.grouped && this.front === 'scm'
+  }
+
+  /** The shared sidebar shows `which` tab, with the keyboard in it. */
+  showTab(which: 'chat' | 'scm') {
+    if (!this.grouped) return
+    this.front = which
+    this.tab.layout()
+    if (which === 'scm' && this.tab.host.isActive(this.tab)) this.view.webContents.focus()
   }
 
   private dockedWidth() {
@@ -139,8 +171,9 @@ export class SourceControlPanel {
     return resources.sourceControl
   }
 
-  /** ⇧⌘G and the toolbar's button: shows or hides the panel. */
+  /** ⌥⌘B and the toolbar's button: shows or hides the panel; behind the chat, brings it to the front. */
   toggle() {
+    if (this.grouped && this.front === 'chat') return this.showTab('scm')
     this.setVisible(!this.tab.state.scmVisible)
   }
 
@@ -148,6 +181,7 @@ export class SourceControlPanel {
     if (visible && (!this.tab.state.project || this.tab.state.remote || this.tab.state.board))
       return
     this.tab.patch({ scmVisible: visible })
+    if (visible) this.joining = true
     this.tab.layout()
     if (visible) {
       void this.source()?.refresh()
@@ -159,8 +193,15 @@ export class SourceControlPanel {
   layout() {
     const shown = this.shown
     const docked = shown && this.docked
-    const width = docked ? this.dockedWidth() : 0
     const side = this.side()
+    const chat = this.tab.chatSidebar()
+    const grouped = docked && chat?.side === side
+    // Whichever just joined the other comes to the front.
+    if (grouped && !this.wasGrouped) this.front = this.joining ? 'scm' : 'chat'
+    this.wasGrouped = grouped
+    this.joining = false
+    // Shared, the chat's sidebar takes the room; source control lies over it in front.
+    const width = docked && !grouped ? this.dockedWidth() : 0
     if (width !== this.tab.state.scmWidth || side !== this.tab.state.scmSide)
       this.tab.patch({ scmWidth: width, scmSide: side })
     this.watch(shown)
@@ -169,18 +210,21 @@ export class SourceControlPanel {
       // Hidden or docked under the pointer: nothing follows it now. A press on the sidebar's
       // header (`pull`) waits on.
       this.dragging = null
-      if (this.dropping && !this.pull) this.showDrop(false)
+      if (this.dropping && !this.pull) this.showDrop(null)
       this.stopFlight()
     }
-    this.view.setVisible(shown && !this.tab.host.sheetShown)
+    const behind = grouped && this.front === 'chat'
+    this.view.setVisible(shown && !behind && !this.tab.host.sheetShown)
     if (!shown) return
+    if (grouped && !behind) this.raise()
     const [contentWidth, contentHeight] = this.tab.host.win.getContentSize()
+    const docks = grouped && chat ? chat.width : width
     this.view.setBounds(
       docked
         ? {
-            x: side === 'left' ? 0 : contentWidth - width,
+            x: side === 'left' ? 0 : contentWidth - docks,
             y: 0,
-            width,
+            width: docks,
             height: Math.max(0, contentHeight),
           }
         : this.floatingBounds(),
@@ -195,16 +239,20 @@ export class SourceControlPanel {
     this.setDocked(!this.docked)
   }
 
-  private setDocked(docked: boolean) {
+  private setDocked(docked: boolean, side?: DockSide) {
     this.docked = docked
-    setPrefs({ scmSidebar: docked })
+    if (docked) this.joining = true
+    setPrefs(side ? { scmSidebar: docked, scmSidebarSide: side } : { scmSidebar: docked })
     if (!docked) this.raise()
     this.tab.layout()
   }
 
-  /** Floating, over the chat's floating panel too: the one last pressed is on top. */
+  /**
+   * Over the chat: floating, the panel last pressed is on top; sharing its sidebar, the tab
+   * in front is.
+   */
   private raise() {
-    if (this.docked || !this.tab.host.isActive(this.tab)) return
+    if (!this.tab.host.isActive(this.tab)) return
     const { contentView } = this.tab.host.win
     const children = contentView.children
     if (children.at(-1) !== this.view) contentView.addChildView(this.view)
@@ -307,22 +355,27 @@ export class SourceControlPanel {
     const rect = this.floatingRect()
     this.anchor = anchorFor(rect, this.anchorArea(contentWidth, contentHeight), this.anchor)
     const pointer = this.dragging?.pointer
-    this.showDrop(!!pointer && this.dropsAt(pointer, contentWidth))
+    this.showDrop(pointer ? this.dropsAt(pointer, contentWidth) : null)
     this.layout()
   }
 
-  /** The pointer is at the panel's edge (opposite the chat's), close enough to dock there. */
-  private dropsAt(pointer: Point, contentWidth: number) {
-    const reach = DOCK_ZONE + (this.dropping ? DOCK_ZONE_HOLD : 0)
-    return this.side() === 'left' ? pointer.x <= reach : pointer.x >= contentWidth - reach
+  /**
+   * The edge the pointer is at, if it's close enough to dock there: either edge, the chat's
+   * sidebar's too, which it then shares.
+   */
+  private dropsAt(pointer: Point, contentWidth: number): DockSide | null {
+    const reach = (side: DockSide) => DOCK_ZONE + (this.dropping === side ? DOCK_ZONE_HOLD : 0)
+    if (pointer.x <= reach('left')) return 'left'
+    if (pointer.x >= contentWidth - reach('right')) return 'right'
+    return null
   }
 
-  /** Shows where it would dock, or nothing. */
-  private showDrop(on: boolean) {
-    this.dropping = on
+  /** Shows where it would dock (its sidebar's place at `side`), or nothing. */
+  private showDrop(side: DockSide | null) {
+    this.dropping = side
     const { win } = this.tab.host
-    if (!on || !this.tab.host.isActive(this.tab)) existingDockTarget(win)?.hide()
-    else dockTarget(win).show(this.sidebarRect(), this.view)
+    if (!side || !this.tab.host.isActive(this.tab)) existingDockTarget(win)?.hide()
+    else dockTarget(win).show(this.sidebarRect(side), this.view)
   }
 
   /** The window's dock target, made now so it's ready by the time the pointer reaches an edge. */
@@ -330,11 +383,12 @@ export class SourceControlPanel {
     if (this.tab.host.isActive(this.tab)) dockTarget(this.tab.host.win)
   }
 
-  /** Where the sidebar goes: the window's full height at its edge. */
-  private sidebarRect(): Rect {
+  /** Where the sidebar goes at `side`: the window's full height, as wide as the chat's there. */
+  private sidebarRect(side: DockSide): Rect {
     const [contentWidth, contentHeight] = this.tab.host.win.getContentSize()
-    const width = this.dockedWidth()
-    const x = this.side() === 'left' ? 0 : contentWidth - width
+    const chat = this.tab.chatSidebar()
+    const width = chat?.side === side ? chat.width : this.dockedWidth()
+    const x = side === 'left' ? 0 : contentWidth - width
     return { x, y: 0, width, height: contentHeight }
   }
 
@@ -345,12 +399,12 @@ export class SourceControlPanel {
    */
   private pullOff(from: Point, pointer: Point) {
     const [contentWidth, contentHeight] = this.tab.host.win.getContentSize()
-    const width = this.dockedWidth()
-    const left = this.side() === 'left'
+    // As it's drawn: shared, it's as wide as the chat's sidebar.
+    const { x: sidebarX, width } = this.view.getBounds()
     const header = this.tab.host.chromeHeight > TOOLBAR_HEIGHT ? TAB_ROW_HEIGHT : TOOLBAR_HEIGHT
     const area = this.anchorArea(contentWidth, contentHeight)
     const size = this.floatingSize(contentWidth, area)
-    const across = clamp((from.x - (left ? 0 : contentWidth - width)) / width, 0, 1)
+    const across = clamp((from.x - sidebarX) / Math.max(1, width), 0, 1)
     const down = clamp(from.y / header, 0, 1)
     const rect = {
       x: pointer.x - Math.round(across * size.width),
@@ -382,14 +436,15 @@ export class SourceControlPanel {
     const drag = this.dragging
     if (!drag || !this.shown || this.docked) {
       this.dragging = null
-      if (this.dropping) this.showDrop(false)
+      if (this.dropping) this.showDrop(null)
       return
     }
     const rect = this.floatingRect()
     this.dragging = null
-    if (this.dropping) {
-      this.dropping = false
-      this.setDocked(true)
+    const side = this.dropping
+    if (side) {
+      this.dropping = null
+      this.setDocked(true, side)
       existingDockTarget(this.tab.host.win)?.hide()
       return
     }
@@ -474,6 +529,7 @@ export class SourceControlPanel {
       project: state.project?.name ?? null,
       side,
       docked: this.docked,
+      grouped: this.grouped,
       trafficLights:
         IS_MAC &&
         this.docked &&
@@ -511,6 +567,12 @@ export class SourceControlPanel {
     if (this.docked) {
       const left = this.side() === 'left'
       if (edge !== (left ? 'right' : 'left')) return
+      // Shared, the sidebar is the chat's width.
+      if (this.grouped) {
+        this.resizing = 'chat'
+        this.tab.resizeChat(edge, dx, 0)
+        return
+      }
       const max = Math.max(MIN_WIDTH, contentWidth * MAX_SHARE)
       this.width = Math.round(clamp(this.dockedWidth() + (left ? dx : -dx), MIN_WIDTH, max))
       this.resizing = 'docked'
@@ -546,7 +608,8 @@ export class SourceControlPanel {
   }
 
   endResize() {
-    if (this.resizing === 'docked') setPrefs({ scmSidebarWidth: this.width })
+    if (this.resizing === 'chat') this.tab.endResizeChat()
+    else if (this.resizing === 'docked') setPrefs({ scmSidebarWidth: this.width })
     else if (this.resizing === 'floating') {
       setPrefs({ scmSize: this.size })
       // Anchored by the corner it's nearest now, so it keeps its place as the window resizes.
@@ -729,7 +792,7 @@ export class SourceControlPanel {
     this.dragging = null
     this.pull = null
     if (this.dropping) {
-      this.dropping = false
+      this.dropping = null
       existingDockTarget(this.tab.host.win)?.hide(true)
     }
     this.flight?.finish()

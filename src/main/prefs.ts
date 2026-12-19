@@ -43,6 +43,8 @@ export interface Prefs {
   scmView: 'tree' | 'list'
   /** Source control is the window's sidebar rather than a floating panel */
   scmSidebar: boolean
+  /** The window's edge source control docks at; with the chat's sidebar there, they share it */
+  scmSidebarSide: 'left' | 'right'
   /** The floating source control panel's size; windows clamp it to fit */
   scmSize: ChatSize
   /** The canvas corner the floating source control panel was last dropped in */
@@ -119,6 +121,7 @@ const DEFAULTS: Prefs = {
   scmSidebarWidth: 300,
   scmView: 'tree',
   scmSidebar: true,
+  scmSidebarSide: 'right',
   scmSize: { width: 320, height: 520 },
   scmCorner: { x: 'right', y: 'top' },
   scmIcons: 'material',
@@ -294,6 +297,7 @@ export function getPrefs(): Prefs {
       scmSidebarWidth: length(parsed.scmSidebarWidth, DEFAULTS.scmSidebarWidth),
       scmView: parsed.scmView === 'list' ? 'list' : DEFAULTS.scmView,
       scmSidebar: typeof parsed.scmSidebar === 'boolean' ? parsed.scmSidebar : DEFAULTS.scmSidebar,
+      scmSidebarSide: parsed.scmSidebarSide === 'left' ? 'left' : DEFAULTS.scmSidebarSide,
       scmSize: panelSize(parsed.scmSize, DEFAULTS.scmSize),
       scmCorner: panelCorner(parsed.scmCorner, DEFAULTS.scmCorner),
       scmIcons: isIconThemeId(parsed.scmIcons) ? parsed.scmIcons : DEFAULTS.scmIcons,
