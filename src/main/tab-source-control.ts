@@ -1,4 +1,5 @@
 import { dialog, Menu, type MenuItemConstructorOptions, WebContentsView } from 'electron'
+import { ICON_THEMES, type IconThemeId } from '../shared/icon-theme'
 import { Events } from '../shared/ipc'
 import { TOOLBAR_HEIGHT } from '../shared/layout'
 import { IS_MAC } from '../shared/platform'
@@ -176,6 +177,8 @@ export class SourceControlPanel {
         host.chromeHeight <= TOOLBAR_HEIGHT &&
         !host.win.isFullScreen(),
       tabRow: host.chromeHeight > TOOLBAR_HEIGHT,
+      view: getPrefs().scmView,
+      icons: getPrefs().scmIcons,
     }
     const json = JSON.stringify(payload)
     if (json === this.sent || this.view.webContents.isDestroyed()) return
@@ -301,9 +304,40 @@ export class SourceControlPanel {
     const changes = state.changes.files.map((file) => file.path)
     const staged = state.staged.files.map((file) => file.path)
     const idle = state.busy === null
+    const { scmView: view, scmIcons: icons } = getPrefs()
+    const viewAs = (next: 'tree' | 'list') => {
+      setPrefs({ scmView: next })
+      this.send()
+    }
+    const iconsAs = (next: IconThemeId) => {
+      setPrefs({ scmIcons: next })
+      this.send()
+    }
     this.popup(
       [
         { label: 'Refresh', click: () => void scm.refresh() },
+        { type: 'separator' },
+        {
+          label: 'View as Tree',
+          type: 'radio',
+          checked: view === 'tree',
+          click: () => viewAs('tree'),
+        },
+        {
+          label: 'View as List',
+          type: 'radio',
+          checked: view === 'list',
+          click: () => viewAs('list'),
+        },
+        {
+          label: 'File Icons',
+          submenu: ICON_THEMES.map((theme) => ({
+            label: theme.label,
+            type: 'radio' as const,
+            checked: icons === theme.id,
+            click: () => iconsAs(theme.id),
+          })),
+        },
         { type: 'separator' },
         { label: 'Fetch', enabled: idle && state.hasRemote, click: () => void scm.fetch() },
         { label: 'Pull', enabled: idle && !!state.upstream, click: () => void scm.pull() },

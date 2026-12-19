@@ -3,6 +3,7 @@ import {
   type ReactNode,
   type PointerEvent as ReactPointerEvent,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from 'react'
@@ -10,13 +11,16 @@ import { TAB_ROW_HEIGHT, TOOLBAR_HEIGHT, TRAFFIC_LIGHTS_INSET } from '../../../s
 import { IS_MAC } from '../../../shared/platform'
 import { acceleratorKeys, commandKeyPressed } from '../../../shared/shortcuts'
 import {
+  fileTree,
   SCM_CODES,
   type ScmDiff,
   type ScmFile,
   type ScmFiles,
+  type ScmFolder,
   type ScmGroup,
   type ScmPanelState,
   type ScmState,
+  type ScmTreeNode,
 } from '../../../shared/source-control'
 import { gui } from '../lib/api'
 import { cn } from '../lib/cn'
@@ -40,6 +44,7 @@ import { trackDrag } from '../lib/pointer-drag'
 import { PanelHeader } from '../lib/surface'
 import { useWindowTooltips } from '../lib/tooltips'
 import { Button, IconButton, Spinner, TIGHT_HIT_AREA } from '../lib/ui'
+import { FileIcon, FolderIcon, IconThemeContext } from './file-icon'
 
 type Repo = Extract<ScmState, { kind: 'repo' }>
 
@@ -76,7 +81,9 @@ export function SourceControlPanel() {
       <ResizeHandle side={side} />
       <Header panel={panel} />
       <div className="min-h-0 flex-1 overflow-y-auto">
-        {panel ? <Body scm={panel.scm} /> : <Loading />}
+        <IconThemeContext.Provider value={panel?.icons ?? 'material'}>
+          {panel ? <Body scm={panel.scm} view={panel.view} /> : <Loading />}
+        </IconThemeContext.Provider>
       </div>
     </div>
   )
@@ -193,7 +200,9 @@ function NewBranch({ onDone }: { onDone: () => void }) {
   )
 }
 
-function Body({ scm }: { scm: ScmState }) {
+type View = ScmPanelState['view']
+
+function Body({ scm, view }: { scm: ScmState; view: View }) {
   switch (scm.kind) {
     case 'loading':
       return <Loading />
@@ -226,7 +235,7 @@ function Body({ scm }: { scm: ScmState }) {
         />
       )
     case 'repo':
-      return <RepoView repo={scm} />
+      return <RepoView repo={scm} view={view} />
   }
 }
 
@@ -248,7 +257,7 @@ function Notice({ title, text, action }: { title: string; text: string; action: 
   )
 }
 
-function RepoView({ repo }: { repo: Repo }) {
+function RepoView({ repo, view }: { repo: Repo; view: View }) {
   const empty =
     !repo.staged.files.length && !repo.changes.files.length && !repo.conflicts.files.length
   return (
@@ -261,13 +270,25 @@ function RepoView({ repo }: { repo: Repo }) {
         </p>
       )}
       {repo.conflicts.files.length > 0 && (
-        <Group group="conflicts" title="Merge Changes" files={repo.conflicts} busy={repo.busy} />
+        <Group
+          group="conflicts"
+          title="Merge Changes"
+          files={repo.conflicts}
+          busy={repo.busy}
+          view={view}
+        />
       )}
       {repo.staged.files.length > 0 && (
-        <Group group="staged" title="Staged Changes" files={repo.staged} busy={repo.busy} />
+        <Group
+          group="staged"
+          title="Staged Changes"
+          files={repo.staged}
+          busy={repo.busy}
+          view={view}
+        />
       )}
       {(repo.changes.files.length > 0 || !empty) && (
-        <Group group="changes" title="Changes" files={repo.changes} busy={repo.busy} />
+        <Group group="changes" title="Changes" files={repo.changes} busy={repo.busy} view={view} />
       )}
       {empty && <p className="px-3 py-2 text-small text-muted">No changes.</p>}
     </div>
@@ -411,13 +432,16 @@ function Group({
   title,
   files,
   busy,
+  view,
 }: {
   group: ScmGroup
   title: string
   files: ScmFiles
   busy: Repo['busy']
+  view: View
 }) {
   const [open, setOpen] = useState(true)
+  const tree = useMemo(() => (view === 'tree' ? fileTree(files.files) : null), [view, files])
   const paths = files.files.map((file) => file.path)
   const count = files.files.length + files.more
   return (
@@ -443,14 +467,13 @@ function Group({
       </div>
       {open && (
         <ul>
-          {files.files.map((file) => (
-            <FileRow
-              key={`${file.from ?? ''}\0${file.path}`}
-              file={file}
-              group={group}
-              busy={busy}
-            />
-          ))}
+          {tree ? (
+            <TreeNodes nodes={tree} depth={0} group={group} busy={busy} />
+          ) : (
+            files.files.map((file) => (
+              <FileRow key={fileKey(file)} file={file} group={group} busy={busy} />
+            ))
+          )}
           {files.more > 0 && (
             <li className="px-6 py-1 text-small text-muted">{`${files.more} more not shown`}</li>
           )}
@@ -515,15 +538,133 @@ function FileActions({
   )
 }
 
-function FileRow({ file, group, busy }: { file: ScmFile; group: ScmGroup; busy: Repo['busy'] }) {
+const fileKey = (file: ScmFile) => `${file.from ?? ''}\0${file.path}`
+
+/** Each level of the tree, in px: VS Code's default indent. */
+const INDENT = 12
+/** Where the first level's chevron starts: one level in from its group's */
+const TREE_START = 16
+
+/** A folder's or file's row starts here: after the levels above it. */
+const rowStart = (depth: number) => TREE_START + depth * INDENT
+
+function TreeNodes({
+  nodes,
+  depth,
+  group,
+  busy,
+}: {
+  nodes: ScmTreeNode[]
+  depth: number
+  group: ScmGroup
+  busy: Repo['busy']
+}) {
+  return nodes.map((node) =>
+    node.kind === 'folder' ? (
+      <FolderRow key={node.path} folder={node} depth={depth} group={group} busy={busy} />
+    ) : (
+      <FileRow key={fileKey(node.file)} file={node.file} group={group} busy={busy} depth={depth} />
+    ),
+  )
+}
+
+function FolderRow({
+  folder,
+  depth,
+  group,
+  busy,
+}: {
+  folder: ScmFolder
+  depth: number
+  group: ScmGroup
+  busy: Repo['busy']
+}) {
+  const [open, setOpen] = useState(true)
+  const tone = folderTone(folder)
+  return (
+    <li className="flex flex-col">
+      <div
+        className="group/row flex h-6 items-center gap-1 pr-1.5 hover:bg-hover"
+        style={{ paddingLeft: rowStart(depth) }}
+      >
+        <button
+          type="button"
+          aria-expanded={open}
+          title={folder.path}
+          className="flex min-w-0 flex-1 items-center gap-1 self-stretch text-left outline-none"
+          onClick={() => setOpen(!open)}
+        >
+          {open ? (
+            <ChevronDown className="size-3.5 shrink-0 text-muted" aria-hidden="true" />
+          ) : (
+            <ChevronRight className="size-3.5 shrink-0 text-muted" aria-hidden="true" />
+          )}
+          <FolderIcon name={folder.name} open={open} />
+          <span className="truncate">{folder.name}</span>
+        </button>
+        <FileActions group={group} paths={folder.paths} disabled={!!busy} />
+        <span
+          className={cn('flex w-3 shrink-0 justify-center', tone)}
+          title="Has changes"
+          aria-hidden="true"
+        >
+          <span className="size-1.5 rounded-full bg-current opacity-80" />
+        </span>
+      </div>
+      {open && (
+        <ul className="relative">
+          {/* The level's guide, under its folder's chevron, while the pointer is in the panel */}
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-y-0 w-px bg-line opacity-0 transition-opacity group-hover/scm:opacity-100"
+            style={{ left: rowStart(depth) + 7 }}
+          />
+          <TreeNodes nodes={folder.children} depth={depth + 1} group={group} busy={busy} />
+        </ul>
+      )}
+    </li>
+  )
+}
+
+/** A folder's dot takes the color of the change that matters most in it. */
+function folderTone(folder: ScmFolder): string {
+  const codes = new Set<string>()
+  const visit = (node: ScmTreeNode) => {
+    if (node.kind === 'file') codes.add(node.file.code)
+    else node.children.forEach(visit)
+  }
+  visit(folder)
+  if (codes.has('U')) return SCM_CODES.U.tone
+  if (codes.has('M') || codes.has('T')) return SCM_CODES.M.tone
+  if (codes.has('D') && !codes.has('A') && !codes.has('?')) return SCM_CODES.D.tone
+  if ([...codes].every((code) => code === 'A' || code === '?')) return SCM_CODES.A.tone
+  return SCM_CODES.R.tone
+}
+
+function FileRow({
+  file,
+  group,
+  busy,
+  depth,
+}: {
+  file: ScmFile
+  group: ScmGroup
+  busy: Repo['busy']
+  /** Its level in the tree view; the list view has none, and shows its folder instead */
+  depth?: number
+}) {
   const [open, setOpen] = useState(false)
   const slash = file.path.lastIndexOf('/')
   const name = file.path.slice(slash + 1)
-  const dir = slash >= 0 ? file.path.slice(0, slash) : ''
+  const dir = depth === undefined && slash >= 0 ? file.path.slice(0, slash) : ''
   const code = SCM_CODES[file.code]
   return (
     <li className="flex flex-col">
-      <div className="group/row flex h-6 items-center gap-1 pr-1.5 pl-5 hover:bg-hover">
+      <div
+        className="group/row flex h-6 items-center gap-1 pr-1.5 hover:bg-hover"
+        // In the tree, a file lines up with its folder's name, past where a chevron would be.
+        style={{ paddingLeft: depth === undefined ? 20 : rowStart(depth) + 18 }}
+      >
         <button
           type="button"
           aria-expanded={open}
@@ -531,6 +672,7 @@ function FileRow({ file, group, busy }: { file: ScmFile; group: ScmGroup; busy: 
           className="flex min-w-0 flex-1 items-center gap-1.5 self-stretch text-left outline-none"
           onClick={() => setOpen(!open)}
         >
+          <FileIcon name={name} />
           <span className={cn('truncate', file.code === 'D' && 'line-through')}>{name}</span>
           {dir && <span className="min-w-0 truncate text-small text-subtle">{dir}</span>}
         </button>

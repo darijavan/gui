@@ -1,4 +1,5 @@
 import { MAX_SCM_FILES } from './bounded'
+import type { IconThemeId } from './icon-theme'
 
 /**
  * Source control: what the panel shows of the project's git repository, and the parsing of
@@ -112,6 +113,10 @@ export interface ScmPanelState {
   trafficLights: boolean
   /** The tab row shows beside the panel: its header is as tall */
   tabRow: boolean
+  /** Files in their folders, or one list with each file's folder beside it */
+  view: 'tree' | 'list'
+  /** The icons beside files and folders */
+  icons: IconThemeId
 }
 
 export function isScmGroup(value: unknown): value is ScmGroup {
@@ -277,4 +282,73 @@ export const SCM_CODES: Record<ScmCode, { letter: string; word: string; tone: st
   T: { letter: 'T', word: 'Type changed', tone: 'text-warning' },
   U: { letter: '!', word: 'Conflict', tone: 'text-danger' },
   '?': { letter: 'U', word: 'Untracked', tone: 'text-success' },
+}
+
+/** A folder of changed files, as the tree view draws it. */
+export interface ScmFolder {
+  kind: 'folder'
+  /** As shown: one folder's name, or a chain of folders with one child each ("src/main") */
+  name: string
+  /** From the top of the work tree */
+  path: string
+  children: ScmTreeNode[]
+  /** Every file in it, however deep: what its actions act on */
+  paths: string[]
+}
+
+export type ScmTreeNode = ScmFolder | { kind: 'file'; file: ScmFile }
+
+/**
+ * A group's files in their folders, as VS Code's tree view has them: folders before files,
+ * each by name, and a folder with only one folder in it drawn as one row with its child.
+ */
+export function fileTree(files: ScmFile[]): ScmTreeNode[] {
+  const root: ScmFolder = { kind: 'folder', name: '', path: '', children: [], paths: [] }
+  const folders = new Map<string, ScmFolder>([['', root]])
+  const folderAt = (path: string): ScmFolder => {
+    const known = folders.get(path)
+    if (known) return known
+    const slash = path.lastIndexOf('/')
+    const parent = folderAt(slash < 0 ? '' : path.slice(0, slash))
+    const folder: ScmFolder = {
+      kind: 'folder',
+      name: path.slice(slash + 1),
+      path,
+      children: [],
+      paths: [],
+    }
+    parent.children.push(folder)
+    folders.set(path, folder)
+    return folder
+  }
+  for (const file of files) {
+    const slash = file.path.lastIndexOf('/')
+    folderAt(slash < 0 ? '' : file.path.slice(0, slash)).children.push({ kind: 'file', file })
+    // Each folder on the way acts on the file too.
+    for (let at = file.path.lastIndexOf('/'); at >= 0; at = file.path.lastIndexOf('/', at - 1)) {
+      folders.get(file.path.slice(0, at))?.paths.push(file.path)
+      if (at === 0) break
+    }
+  }
+  return arrange(root, true).children
+}
+
+const nodeName = (node: ScmTreeNode) => (node.kind === 'folder' ? node.name : node.file.path)
+
+function arrange(folder: ScmFolder, top = false): ScmFolder {
+  let node = folder
+  // A chain of folders with one folder each is one row: "src/main". Not the top: it's no row.
+  while (!top && node.children.length === 1 && node.children[0]?.kind === 'folder') {
+    const only = node.children[0] as ScmFolder
+    node = { ...only, name: `${node.name}/${only.name}` }
+  }
+  const children = node.children
+    .map((child) => (child.kind === 'folder' ? arrange(child) : child))
+    .sort((a, b) => {
+      if (a.kind !== b.kind) return a.kind === 'folder' ? -1 : 1
+      const x = nodeName(a).toLowerCase()
+      const y = nodeName(b).toLowerCase()
+      return x < y ? -1 : x > y ? 1 : 0
+    })
+  return { ...node, children }
 }

@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { MAX_SCM_FILES } from '../src/shared/bounded'
 import {
   boundedFiles,
+  fileTree,
   isBranchName,
   isScmPath,
   isScmTarget,
@@ -141,5 +142,44 @@ describe('what the page may send', () => {
     expect(isBranchName('origin/main')).toBe(true)
     for (const bad of ['', '-f', '--force', 'a..b', 'a b', 'a~1', 'a^', 'a:b'])
       expect(isBranchName(bad)).toBe(false)
+  })
+})
+
+describe('fileTree', () => {
+  const file = (path: string) => ({ path, from: null, code: 'M' as const })
+  /** The tree as names, folders with their children */
+  const shape = (nodes: ReturnType<typeof fileTree>): unknown[] =>
+    nodes.map((node) =>
+      node.kind === 'folder' ? { [node.name]: shape(node.children) } : node.file.path,
+    )
+
+  test('folders first, then files, each by name; a folder with one folder in it is one row', () => {
+    const tree = fileTree(
+      [
+        'b.ts',
+        'src/main/z.ts',
+        'src/main/a.ts',
+        'src/shared/types.ts',
+        'A.md',
+        'docs/x/y/z.md',
+      ].map(file),
+    )
+    expect(shape(tree)).toEqual([
+      { 'docs/x/y': ['docs/x/y/z.md'] },
+      { src: [{ main: ['src/main/a.ts', 'src/main/z.ts'] }, { shared: ['src/shared/types.ts'] }] },
+      'A.md',
+      'b.ts',
+    ])
+  })
+
+  test('a folder acts on every file in it, however deep', () => {
+    const [src] = fileTree(['src/a.ts', 'src/main/b.ts', 'other.ts'].map(file))
+    expect(src?.kind === 'folder' && src.paths.sort()).toEqual(['src/a.ts', 'src/main/b.ts'])
+    const [chain] = fileTree(['a/b/c.ts'].map(file))
+    expect(chain?.kind === 'folder' && [chain.name, chain.path, chain.paths]).toEqual([
+      'a/b',
+      'a/b',
+      ['a/b/c.ts'],
+    ])
   })
 })

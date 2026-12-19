@@ -4,6 +4,7 @@ import { isAbsolute, join } from 'node:path'
 import { app } from 'electron'
 import { MAX_TRUSTED_REMOTE_ORIGINS } from '../shared/bounded'
 import { isPreviewTarget, type PreviewTarget } from '../shared/device'
+import { type IconThemeId, isIconThemeId } from '../shared/icon-theme'
 import { DRAWER_HEIGHT } from '../shared/layout'
 import { currentModelValue, parseRecents, withRecent } from '../shared/recent-models'
 import {
@@ -38,6 +39,10 @@ export interface Prefs {
   chatSidebarWidth: number
   /** The source control sidebar's width */
   scmSidebarWidth: number
+  /** Source control lists changed files in their folders, or as one list */
+  scmView: 'tree' | 'list'
+  /** The icons source control draws beside files and folders */
+  scmIcons: IconThemeId
   /** The drawer's terminal area, as tall as the user dragged it; windows clamp it to fit */
   drawerHeight: number
   /** The canvas corner the floating chat panel was last dropped in; new tabs start there */
@@ -106,6 +111,8 @@ const DEFAULTS: Prefs = {
   chatSize: { width: 360, height: 520 },
   chatSidebarWidth: 380,
   scmSidebarWidth: 300,
+  scmView: 'tree',
+  scmIcons: 'material',
   drawerHeight: DRAWER_HEIGHT.default,
   chatCorner: { x: 'left', y: 'bottom' },
   variationsCorner: { x: 'left', y: 'bottom' },
@@ -271,6 +278,8 @@ export function getPrefs(): Prefs {
       chatSize: chatSize(parsed.chatSize),
       chatSidebarWidth: length(parsed.chatSidebarWidth, DEFAULTS.chatSidebarWidth),
       scmSidebarWidth: length(parsed.scmSidebarWidth, DEFAULTS.scmSidebarWidth),
+      scmView: parsed.scmView === 'list' ? 'list' : DEFAULTS.scmView,
+      scmIcons: isIconThemeId(parsed.scmIcons) ? parsed.scmIcons : DEFAULTS.scmIcons,
       drawerHeight: length(parsed.drawerHeight, DEFAULTS.drawerHeight),
       chatCorner: panelCorner(parsed.chatCorner, DEFAULTS.chatCorner),
       variationsCorner: panelCorner(parsed.variationsCorner, DEFAULTS.variationsCorner),
