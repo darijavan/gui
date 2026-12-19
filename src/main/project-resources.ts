@@ -6,6 +6,7 @@ import type { DeviceSession } from './device/session'
 import type { RunningMcpServer } from './mcp-server'
 import type { PreviewTools } from './preview-tools'
 import type { Recordings } from './recordings'
+import type { SourceControl } from './source-control'
 import type { StartWatch } from './start-watch'
 import type { Terminals } from './terminals'
 
@@ -30,6 +31,8 @@ export class ProjectResources {
   board: BoardSession | null = null
   /** Watches the files the app starts from, to restart it when they change (start-watch.ts) */
   startWatch: StartWatch | null = null
+  /** The project's git, for the source control panel; made the first time it shows */
+  sourceControl: SourceControl | null = null
   historyFile: string | null = null
   historyRoot: string | null = null
   /**
@@ -125,6 +128,7 @@ export class ProjectResources {
       mcp,
       board,
       startWatch,
+      sourceControl,
       claimedFile,
       historyFile,
       historyRoot,
@@ -132,6 +136,7 @@ export class ProjectResources {
     this.devServer = null
     this.board = null
     this.startWatch = null
+    this.sourceControl = null
     this.terminals = null
     this.chat = null
     this.recordings = null
@@ -158,6 +163,7 @@ export class ProjectResources {
     const saved = safely(() => chat?.dispose())
     safely(() => mcp?.close())
     safely(() => startWatch?.close())
+    safely(() => sourceControl?.dispose())
     const boardSaved = safely(() => board?.dispose())
     // History must remain claimed until the last save completes. Recordings also remain
     // available until chat persistence has captured its references.

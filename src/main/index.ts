@@ -55,6 +55,7 @@ import {
   type ShortcutSpec,
   VIEWPORT_SHORTCUTS,
 } from '../shared/shortcuts'
+import { isBranchName, isScmGroup, isScmPath, isScmTarget } from '../shared/source-control'
 import {
   MAX_TOOLTIP_DETAIL,
   MAX_TOOLTIP_LABEL,
@@ -199,6 +200,7 @@ import { PREVIEW_PARTITION, REMOTE_PREVIEW_PARTITION } from './storage'
 import { getSymbols } from './symbols'
 import { systemName } from './system-name'
 import type { OpeningOptions, ProjectTab } from './tab'
+import type { SourceControlPanel } from './tab-source-control'
 import { showToolbarMenu, toolbarMenuItems } from './toolbar-menu'
 import { hideWindowTooltip } from './tooltip'
 import { prepareTranscription } from './transcribe'
@@ -1319,6 +1321,7 @@ function registerIpc() {
   const onDrawer = (channel: string, handler: (tab: ProjectTab, ...args: unknown[]) => void) =>
     onWindow(channel, (win, ...args) => handler(win.activeTab, ...args))
   onDrawer(Send.setDrawerOpen, (tab, open) => typeof open === 'boolean' && tab.setDrawerOpen(open))
+  onDrawer(Send.toggleTerminal, (tab) => tab.toggleDrawer())
   onDrawer(Send.showLogs, (tab) => tab.showLogs())
   onDrawer(Send.focusPreview, (tab) => tab.focusPreview())
   onDrawer(Send.selectDrawerTab, (tab, drawerTab) => {
@@ -1632,6 +1635,48 @@ function registerIpc() {
     if (typeof open === 'boolean') win.setShortcutsOpen(open)
   })
   on(Send.toggleChat, (tab) => tab.toggleChat())
+  onWindow(Send.toggleSourceControl, (win) => win.activeTab.toggleSourceControl())
+  /**
+   * The source control panel's page, from that page only: the chat renders what agents write,
+   * and must not stage, discard or commit in the user's repository.
+   */
+  const onScm = (
+    channel: string,
+    handler: (panel: SourceControlPanel, ...args: unknown[]) => void,
+  ) =>
+    ipcMain.on(channel, (event, ...args: unknown[]) => {
+      const tab = tabFor(event)
+      if (tab?.ownsSourceControl(event.sender)) handler(tab.scmPanel, ...args)
+    })
+  onScm(Send.toggleSourceControl, (panel) => panel.toggle())
+  onScm(Send.scmRefresh, (panel) => void panel.scm?.refresh())
+  onScm(Send.scmStage, (panel, target) => isScmTarget(target) && void panel.scm?.stage(target))
+  onScm(Send.scmUnstage, (panel, target) => isScmTarget(target) && void panel.scm?.unstage(target))
+  onScm(Send.scmDiscard, (panel, target) => isScmTarget(target) && void panel.scm?.discard(target))
+  onScm(Send.scmCommit, (panel, message) => isString(message) && void panel.scm?.commit(message))
+  onScm(Send.scmCreateBranch, (panel, name) => {
+    if (isBranchName(name)) void panel.scm?.createBranch(name)
+  })
+  onScm(Send.scmSync, (panel) => void panel.scm?.sync())
+  onScm(Send.scmPublish, (panel) => void panel.scm?.push())
+  onScm(Send.scmDismissError, (panel) => panel.scm?.dismissError())
+  onScm(Send.scmTrust, (panel) => void panel.trust())
+  onScm(Send.scmMoreMenu, (panel, at) => isPoint(at) && panel.moreMenu(at))
+  onScm(Send.scmResize, (panel, dx) => isNumber(dx) && panel.resize(dx))
+  onScm(Send.scmEndResize, (panel) => panel.endResize())
+  const scmPanelFor = (event: IpcMainInvokeEvent) => {
+    const tab = tabFor(event)
+    return tab?.ownsSourceControl(event.sender) ? tab.scmPanel : null
+  }
+  handleLegacy(Invoke.getScm, (event) => scmPanelFor(event)?.current() ?? null)
+  handleLegacy(Invoke.scmDiff, async (event, path, group) => {
+    const scm = scmPanelFor(event)?.scm
+    return scm && isScmPath(path) && isScmGroup(group) ? scm.diff(path, group) : null
+  })
+  handleLegacy(Invoke.scmBranchMenu, async (event, at) => {
+    const panel = scmPanelFor(event)
+    return panel && isPoint(at) ? panel.branchMenu(at) : null
+  })
   on(Send.resizeLogs, (tab, cols, rows) => {
     if (isNumber(cols) && isNumber(rows)) tab.resizeLogs(Math.floor(cols), Math.floor(rows))
   })
@@ -1896,6 +1941,8 @@ const SHOW_CHAT_ITEM = 'show-chat'
 const HIDE_CHAT_ITEM = 'hide-chat'
 const SHOW_TERMINAL_ITEM = 'show-terminal'
 const HIDE_TERMINAL_ITEM = 'hide-terminal'
+const SHOW_SCM_ITEM = 'show-source-control'
+const HIDE_SCM_ITEM = 'hide-source-control'
 const START_SERVER_ITEM = 'start-dev-server'
 const RESTART_SERVER_ITEM = 'restart-dev-server'
 const STOP_SERVER_ITEM = 'stop-dev-server'
@@ -1922,6 +1969,7 @@ function syncedItemStates(): Record<string, SyncedItem> {
     chatWillHide({ chatVisible: tab.state.chatVisible, poppedOut: !!tab.popoutWindow, focusMode })
   const hideTerminal = !!tab && terminalWillHide({ drawerOpen: tab.state.drawer.open, focusMode })
   const localProject = !!tab?.state.project && !tab.state.remote
+  const hideScm = !!tab && tab.state.scmVisible && localProject && !focusMode
   const serverRunning =
     localProject &&
     (tab.state.devServer.status === 'running' || tab.state.devServer.status === 'starting')
@@ -1930,6 +1978,8 @@ function syncedItemStates(): Record<string, SyncedItem> {
     [HIDE_CHAT_ITEM]: { visible: hideChat },
     [SHOW_TERMINAL_ITEM]: { visible: !hideTerminal },
     [HIDE_TERMINAL_ITEM]: { visible: hideTerminal },
+    [SHOW_SCM_ITEM]: { visible: !hideScm, enabled: localProject && !tab?.state.board },
+    [HIDE_SCM_ITEM]: { visible: hideScm },
     [RESTART_SERVER_ITEM]: { visible: serverRunning, enabled: serverRunning },
     [START_SERVER_ITEM]: {
       visible: !serverRunning,
@@ -2251,6 +2301,9 @@ function buildMenu() {
         // The drawer under the canvas, as VS Code's ⌘J toggles its panel.
         ...showOrHide('toggleTerminal', SHOW_TERMINAL_ITEM, HIDE_TERMINAL_ITEM, (w) =>
           w.toggleDrawer(),
+        ),
+        ...showOrHide('toggleSourceControl', SHOW_SCM_ITEM, HIDE_SCM_ITEM, (w) =>
+          w.toggleSourceControl(),
         ),
         {
           id: RESTART_SERVER_ITEM,

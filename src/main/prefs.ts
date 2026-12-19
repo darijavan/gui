@@ -36,6 +36,8 @@ export interface Prefs {
   chatSize: ChatSize
   /** The sidebar's width */
   chatSidebarWidth: number
+  /** The source control sidebar's width */
+  scmSidebarWidth: number
   /** The drawer's terminal area, as tall as the user dragged it; windows clamp it to fit */
   drawerHeight: number
   /** The canvas corner the floating chat panel was last dropped in; new tabs start there */
@@ -103,6 +105,7 @@ const DEFAULTS: Prefs = {
   chatSidebarSide: 'left',
   chatSize: { width: 360, height: 520 },
   chatSidebarWidth: 380,
+  scmSidebarWidth: 300,
   drawerHeight: DRAWER_HEIGHT.default,
   chatCorner: { x: 'left', y: 'bottom' },
   variationsCorner: { x: 'left', y: 'bottom' },
@@ -267,6 +270,7 @@ export function getPrefs(): Prefs {
       chatSidebarSide: parsed.chatSidebarSide === 'right' ? 'right' : 'left',
       chatSize: chatSize(parsed.chatSize),
       chatSidebarWidth: length(parsed.chatSidebarWidth, DEFAULTS.chatSidebarWidth),
+      scmSidebarWidth: length(parsed.scmSidebarWidth, DEFAULTS.scmSidebarWidth),
       drawerHeight: length(parsed.drawerHeight, DEFAULTS.drawerHeight),
       chatCorner: panelCorner(parsed.chatCorner, DEFAULTS.chatCorner),
       variationsCorner: panelCorner(parsed.variationsCorner, DEFAULTS.variationsCorner),

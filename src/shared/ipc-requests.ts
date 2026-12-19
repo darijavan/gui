@@ -75,6 +75,9 @@ export interface AllIpcRequests {
   [Invoke.boardChatCover]: Contract<'boardChatCover'>
   [Invoke.boardSharpen]: Contract<'boardSharpen'>
   [Invoke.getRulers]: Contract<'getRulers'>
+  [Invoke.getScm]: Contract<'getScm'>
+  [Invoke.scmDiff]: Contract<'scmDiff'>
+  [Invoke.scmBranchMenu]: Contract<'scmBranchMenu'>
 }
 
 export interface IpcRequests {

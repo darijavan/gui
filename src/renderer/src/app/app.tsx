@@ -10,7 +10,7 @@ import { useWindowState } from '../lib/use-window-state'
 import { Canvas, DeveloperToolsBanner, EnvBanner } from './canvas'
 import { Drawer } from './drawer'
 import { PreviewFind } from './find-bar'
-import { useLayoutMorphs, useLayoutSlide, useSidebarSlides } from './layout-morph'
+import { sidebarsRoom, useLayoutMorphs, useLayoutSlide, useSidebarSlides } from './layout-morph'
 import { ShortcutsSheet } from './shortcuts-sheet'
 import { TabStrip } from './tab-strip'
 import { focusAddressBar, PreviewAgentPill, Toolbar } from './toolbar'
@@ -23,6 +23,7 @@ export function App() {
   const sheet = state?.shortcutsOpen ?? false
   const bars = useRef<HTMLDivElement>(null)
   const morphs = useRef<HTMLDivElement>(null)
+  const room = state ? sidebarsRoom(state) : { left: 0, right: 0 }
   // Focus mode slides the tab strip and the toolbar up out of the window as the preview grows
   // into their room, fading; out of it they come back the same way.
   const leaving = useLayoutSlide(!focusMode, bars, {
@@ -78,10 +79,11 @@ export function App() {
     // and focusing something in them on the way must not scroll the whole window to it.
     <div
       className="relative flex h-dvh flex-col overflow-clip bg-canvas"
-      // The chat sidebar (its own view, from main) runs beside the chrome.
+      // The sidebars (the chat's and source control's, each its own view from main) run
+      // beside the chrome.
       style={{
-        paddingLeft: state?.sidebarSide === 'left' ? state.sidebarWidth || undefined : undefined,
-        paddingRight: state?.sidebarSide === 'right' ? state.sidebarWidth || undefined : undefined,
+        paddingLeft: room.left || undefined,
+        paddingRight: room.right || undefined,
       }}
     >
       {/* The preview's layout morphs: over the canvas, under the bars and the drawer. It's the
@@ -133,14 +135,18 @@ export function App() {
               macOS takes this page's drag areas as the window's, over the sidebar's own view,
               so its buttons would drag instead of click. This keeps that strip out of them.
               Last, so it's drawn after the bars and cuts its hole in their drag area. */}
-          {state.sidebarWidth > 0 && (
+          {room.left > 0 && (
             <div
               aria-hidden="true"
-              className={cn(
-                'no-drag absolute inset-y-0 z-chrome',
-                state.sidebarSide === 'left' ? 'left-0' : 'right-0',
-              )}
-              style={{ width: state.sidebarWidth }}
+              className="no-drag absolute inset-y-0 left-0 z-chrome"
+              style={{ width: room.left }}
+            />
+          )}
+          {room.right > 0 && (
+            <div
+              aria-hidden="true"
+              className="no-drag absolute inset-y-0 right-0 z-chrome"
+              style={{ width: room.right }}
             />
           )}
         </>

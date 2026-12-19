@@ -705,6 +705,14 @@ export interface WindowState {
    */
   sidebarWidth: number
   sidebarSide: 'left' | 'right'
+  /** The source control panel is open (⇧⌘G); it shows while the tab has a local project */
+  scmVisible: boolean
+  /**
+   * The source control sidebar's width while it shows, on scmSide (always the side the chat's
+   * sidebar isn't on); the chrome leaves this much room for it. 0 otherwise.
+   */
+  scmWidth: number
+  scmSide: 'left' | 'right'
   drawer: DrawerState
   /** Null until read, so the start screen doesn't draw without it and then jump */
   recent: RecentProject[] | null

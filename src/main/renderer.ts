@@ -7,7 +7,7 @@ import { type Disturbance, stoppedResponding, watchForFreeze } from './frozen-pa
 import { execFile } from './process'
 import { RendererExits } from './renderer-exits'
 
-export type RendererPage = 'index' | 'chat' | 'settings' | 'pick' | 'guides'
+export type RendererPage = 'index' | 'chat' | 'settings' | 'pick' | 'guides' | 'source-control'
 
 /** Preload for Gui's own UI; the preview never gets it. */
 export const PRELOAD = join(import.meta.dirname, '../preload/index.cjs')

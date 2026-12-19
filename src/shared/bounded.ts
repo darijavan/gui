@@ -207,6 +207,14 @@ export function boundedTool<T extends ToolText>(tool: T): T {
   return bounded
 }
 
+/**
+ * Source control (main/source-control.ts): files listed per group (a repo with a huge untracked
+ * folder lists the rest as a count), a file's diff as the panel shows it, and a commit message.
+ */
+export const MAX_SCM_FILES = 5000
+export const MAX_SCM_DIFF_BYTES = 1024 * 1024
+export const MAX_COMMIT_MESSAGE = 64 * 1024
+
 /** Phone screen frames sent to the page that draws them and not yet drawn (main/device/frames.ts). */
 export const MAX_DEVICE_FRAMES_IN_FLIGHT = 4
 /**

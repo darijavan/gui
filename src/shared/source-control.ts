@@ -1,0 +1,280 @@
+import { MAX_SCM_FILES } from './bounded'
+
+/**
+ * Source control: what the panel shows of the project's git repository, and the parsing of
+ * git's own output into it. Pure, so main and the tests share it; git itself runs in main
+ * (main/source-control.ts).
+ */
+
+/** How a file differs, by git's letter in `git status`: one per side (index, work tree). */
+export type ScmCode = 'M' | 'A' | 'D' | 'R' | 'C' | 'T' | 'U' | '?'
+
+/** The group a file is listed in, as VS Code has them. */
+export type ScmGroup = 'staged' | 'changes' | 'conflicts'
+
+export interface ScmFile {
+  /** From the top of the work tree, with `/` */
+  path: string
+  /** Where a renamed or copied file came from; null otherwise */
+  from: string | null
+  /** Its change in this group */
+  code: ScmCode
+}
+
+/** A file list, with how many more there were past MAX_SCM_FILES. */
+export interface ScmFiles {
+  files: ScmFile[]
+  more: number
+}
+
+/** What the panel is waiting on, while git runs for it. */
+export type ScmBusy =
+  | 'refresh'
+  | 'stage'
+  | 'unstage'
+  | 'discard'
+  | 'commit'
+  | 'checkout'
+  | 'branch'
+  | 'fetch'
+  | 'pull'
+  | 'push'
+  | 'sync'
+
+export type ScmState =
+  | {
+      /** The folder isn't trusted yet: git can run the project's own code (hooks, fsmonitor) */
+      kind: 'untrusted'
+    }
+  | { kind: 'no-git' }
+  | { kind: 'no-repo' }
+  | { kind: 'loading' }
+  | {
+      kind: 'repo'
+      /** The checked-out branch; null when HEAD is detached */
+      branch: string | null
+      /** HEAD's commit, short; null before the first commit */
+      head: string | null
+      /** The branch it tracks ("origin/main"); null with none */
+      upstream: string | null
+      ahead: number
+      behind: number
+      /** Whether the repo has a remote at all, so Publish Branch has somewhere to go */
+      hasRemote: boolean
+      staged: ScmFiles
+      changes: ScmFiles
+      conflicts: ScmFiles
+      /** A merge, rebase, cherry-pick or revert under way ("a merge"); null with none */
+      operation: string | null
+      busy: ScmBusy | null
+      /** What the last action said when it failed, in git's words; null after one that worked */
+      error: ScmError | null
+    }
+
+export interface ScmError {
+  /** Git's first line */
+  message: string
+  /** All of it, when there's more than the first line (a hook's output) */
+  detail: string | null
+}
+
+export interface ScmBranch {
+  /** As git names it: "main", or "origin/main" for a remote one */
+  name: string
+  remote: boolean
+  current: boolean
+}
+
+/** A file's diff, as git prints it, for the panel to draw inline. */
+export interface ScmDiff {
+  path: string
+  group: ScmGroup
+  /** `git diff` output from its first `@@`; empty for a binary file */
+  text: string
+  binary: boolean
+  /** Cut short at MAX_SCM_DIFF_BYTES */
+  truncated: boolean
+}
+
+/** What a file row's actions act on: the files, and the group they're listed in. */
+export interface ScmTarget {
+  group: ScmGroup
+  paths: string[]
+}
+
+/** What main tells the panel's page: the repo, and where the panel sits in the window. */
+export interface ScmPanelState {
+  scm: ScmState
+  /** The project's name, for the panel's title */
+  project: string | null
+  side: 'left' | 'right'
+  /** The window's traffic lights are in the panel's header (a Mac, docked on the left) */
+  trafficLights: boolean
+  /** The tab row shows beside the panel: its header is as tall */
+  tabRow: boolean
+}
+
+export function isScmGroup(value: unknown): value is ScmGroup {
+  return value === 'staged' || value === 'changes' || value === 'conflicts'
+}
+
+/** A path as the page may send it: relative, with `/`, and never out of the work tree. */
+export function isScmPath(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length === 0 || value.length > 4096) return false
+  if (value.startsWith('/') || /^[A-Za-z]:/.test(value) || value.includes('\\')) return false
+  if (value.includes('\0')) return false
+  return value.split('/').every((part) => part !== '..' && part !== '')
+}
+
+export function isScmTarget(value: unknown): value is ScmTarget {
+  if (!value || typeof value !== 'object') return false
+  const { group, paths } = value as Record<string, unknown>
+  return (
+    isScmGroup(group) &&
+    Array.isArray(paths) &&
+    paths.length > 0 &&
+    paths.length <= MAX_SCM_FILES &&
+    paths.every(isScmPath)
+  )
+}
+
+/** The branch the page asks for: a local or remote branch's name as git lists it. */
+export function isBranchName(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.length <= 255 &&
+    !value.startsWith('-') &&
+    !/[\0\s~^:?*[\\]/.test(value) &&
+    !value.includes('..')
+  )
+}
+
+interface Parsed {
+  branch: string | null
+  head: string | null
+  upstream: string | null
+  ahead: number
+  behind: number
+  staged: ScmFile[]
+  changes: ScmFile[]
+  conflicts: ScmFile[]
+}
+
+const CODES = new Set(['M', 'A', 'D', 'R', 'C', 'T', 'U'])
+
+/** One side of a `git status` XY, as the panel's letter; null where that side is unchanged. */
+function side(letter: string): ScmCode | null {
+  return CODES.has(letter) ? (letter as ScmCode) : null
+}
+
+/** The rest of `line` after its first `count` space-separated fields: a path, spaces and all. */
+function after(line: string, count: number): string {
+  let at = 0
+  for (let i = 0; i < count; i++) {
+    at = line.indexOf(' ', at)
+    if (at < 0) return ''
+    at++
+  }
+  return line.slice(at)
+}
+
+/**
+ * `git status --porcelain=v2 --branch -z --untracked-files=all`, as the panel lists it: each
+ * file in Staged Changes for its index side, in Changes for its work tree side (a file can be
+ * in both), and in Merge Changes while it's in conflict.
+ */
+export function parseStatus(out: string): Parsed {
+  const parsed: Parsed = {
+    branch: null,
+    head: null,
+    upstream: null,
+    ahead: 0,
+    behind: 0,
+    staged: [],
+    changes: [],
+    conflicts: [],
+  }
+  const entries = out.split('\0')
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i] ?? ''
+    if (!entry) continue
+    if (entry.startsWith('# ')) {
+      const [key, ...rest] = entry.slice(2).split(' ')
+      const value = rest.join(' ')
+      if (key === 'branch.oid') parsed.head = value === '(initial)' ? null : value.slice(0, 7)
+      else if (key === 'branch.head') parsed.branch = value === '(detached)' ? null : value
+      else if (key === 'branch.upstream') parsed.upstream = value || null
+      else if (key === 'branch.ab') {
+        const ab = /^\+(\d+) -(\d+)$/.exec(value)
+        if (ab) {
+          parsed.ahead = Number(ab[1])
+          parsed.behind = Number(ab[2])
+        }
+      }
+      continue
+    }
+    const kind = entry[0]
+    if (kind === '?') {
+      parsed.changes.push({ path: entry.slice(2), from: null, code: '?' })
+      continue
+    }
+    if (kind === 'u') {
+      parsed.conflicts.push({ path: after(entry, 10), from: null, code: 'U' })
+      continue
+    }
+    if (kind !== '1' && kind !== '2') continue
+    const index = side(entry[2] ?? '.')
+    const work = side(entry[3] ?? '.')
+    // A rename's path comes after its score, and where it came from is the next entry.
+    const path = kind === '1' ? after(entry, 8) : after(entry, 9)
+    const from = kind === '2' ? (entries[++i] ?? null) : null
+    if (index)
+      parsed.staged.push({ path, from: index === 'R' || index === 'C' ? from : null, code: index })
+    if (work) parsed.changes.push({ path, from: null, code: work })
+  }
+  return parsed
+}
+
+/** A group's files within MAX_SCM_FILES, by path, and how many more there were. */
+export function boundedFiles(files: ScmFile[]): ScmFiles {
+  const sorted = [...files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
+  return { files: sorted.slice(0, MAX_SCM_FILES), more: Math.max(0, sorted.length - MAX_SCM_FILES) }
+}
+
+/**
+ * `git for-each-ref --format=%(HEAD)%00%(refname)` over refs/heads and refs/remotes: local
+ * branches first, then remote ones, without the remotes' HEAD pointers.
+ */
+export function parseBranches(out: string): ScmBranch[] {
+  const local: ScmBranch[] = []
+  const remote: ScmBranch[] = []
+  for (const line of out.split('\n')) {
+    const [head, ref] = line.split('\0')
+    if (!ref) continue
+    if (ref.startsWith('refs/heads/'))
+      local.push({ name: ref.slice('refs/heads/'.length), remote: false, current: head === '*' })
+    else if (ref.startsWith('refs/remotes/') && !ref.endsWith('/HEAD'))
+      remote.push({ name: ref.slice('refs/remotes/'.length), remote: true, current: false })
+  }
+  return [...local, ...remote]
+}
+
+/** Git's words when it fails: its first line, and all of it when there's more (a hook's). */
+export function scmError(out: string, fallback = 'Git stopped without saying why.'): ScmError {
+  const lines = out.split('\n').filter((line) => line.trim())
+  const message = (lines[0] ?? fallback).replace(/^(fatal|error): /, '')
+  return { message, detail: lines.length > 1 ? out : null }
+}
+
+/** How each code reads in the panel: its letter, its word, and its color class. */
+export const SCM_CODES: Record<ScmCode, { letter: string; word: string; tone: string }> = {
+  M: { letter: 'M', word: 'Modified', tone: 'text-warning' },
+  A: { letter: 'A', word: 'Added', tone: 'text-success' },
+  D: { letter: 'D', word: 'Deleted', tone: 'text-danger' },
+  R: { letter: 'R', word: 'Renamed', tone: 'text-accent-text' },
+  C: { letter: 'C', word: 'Copied', tone: 'text-accent-text' },
+  T: { letter: 'T', word: 'Type changed', tone: 'text-warning' },
+  U: { letter: '!', word: 'Conflict', tone: 'text-danger' },
+  '?': { letter: 'U', word: 'Untracked', tone: 'text-success' },
+}

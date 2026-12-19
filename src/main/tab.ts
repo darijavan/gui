@@ -231,6 +231,7 @@ import {
   sourceInProject,
 } from './tab-helpers'
 import type { TabHost, TabState } from './tab-host'
+import { SourceControlPanel } from './tab-source-control'
 import { Terminals } from './terminals'
 import { collapseText, rewriteText } from './text-edit'
 import { openAsText } from './text-editor'
@@ -518,6 +519,8 @@ export class ProjectTab implements ChatPanelOwner {
   /** Whether an agent (Gui's chat or an outside MCP client) is actively using the preview */
   private readonly presence: PreviewPresence
   private readonly panel: ChatPanel
+  /** The source control panel, docked opposite the chat's sidebar (tab-source-control.ts) */
+  readonly scmPanel: SourceControlPanel
   /**
    * Where the preview is laid out, in the window: the view's bounds, except mid-morph, when
    * the view is out of sight. What picks, the chat's dodge and prompts measure against.
@@ -846,6 +849,9 @@ export class ProjectTab implements ChatPanelOwner {
       openRequest: null,
       sidebarWidth: 0,
       sidebarSide: getPrefs().chatSidebarSide,
+      scmVisible: false,
+      scmWidth: 0,
+      scmSide: getPrefs().chatSidebarSide === 'left' ? 'right' : 'left',
       drawer: closedDrawer(),
       recent: recentSoFar(),
       home: app.getPath('home'),
@@ -906,6 +912,7 @@ export class ProjectTab implements ChatPanelOwner {
       },
     })
     this.panel = new ChatPanel(this)
+    this.scmPanel = new SourceControlPanel(this)
     this.picker = new Picker(this.preview.webContents, this.inspector, () => this.emulation.scale)
     this.guides = this.createGuides(this.preview, this.inspector)
     this.variations = this.createVariations(this.inspector)
@@ -1067,6 +1074,7 @@ export class ProjectTab implements ChatPanelOwner {
   owns(wc: WebContents) {
     return (
       wc === this.chatView.webContents ||
+      this.scmPanel.owns(wc) ||
       this.picker.owns(wc) ||
       this.guides.owns(wc) ||
       this.website?.picker.owns(wc) === true
@@ -1109,6 +1117,8 @@ export class ProjectTab implements ChatPanelOwner {
       contentView.addChildView(this.website.view)
       contentView.addChildView(this.website.picker.view)
     }
+    // Under the chat, which can float over anything.
+    this.scmPanel.activate()
     // Popped out, the chat is in its own window, which shows again with its tab.
     if (this.panel.popoutWindow) this.panel.popoutWindow.showInactive()
     else contentView.addChildView(this.chatView)
@@ -1182,6 +1192,7 @@ export class ProjectTab implements ChatPanelOwner {
       contentView.removeChildView(this.website.view)
       contentView.removeChildView(this.website.picker.view)
     }
+    this.scmPanel.deactivate()
     // A background tab's popped-out chat hides, so the one in sight is the tab in sight's.
     if (this.panel.popoutWindow) this.panel.popoutWindow.hide()
     else contentView.removeChildView(this.chatView)
@@ -6270,7 +6281,18 @@ export class ProjectTab implements ChatPanelOwner {
     // Mid-morph the chrome draws the device frame where the view is; this one shows once it rests.
     const rect = inCanvas(bounds, this.host.canvas)
     this.showFrame(frame && !this.showsPhone ? { viewport, rect, scale: frame.scale } : null)
+    this.scmPanel.layout()
     this.panel.layoutChat()
+  }
+
+  /** ⇧⌘G and the toolbar's button: shows or hides the source control panel. */
+  toggleSourceControl() {
+    if (this.resources.board || this.state.remote || !this.state.project) return shell.beep()
+    this.scmPanel.toggle()
+  }
+
+  ownsSourceControl(wc: WebContents) {
+    return this.scmPanel.owns(wc)
   }
 
   /** Tells the chrome where the device frame is, to draw its edge and label, when that changes. */
@@ -6863,6 +6885,7 @@ export class ProjectTab implements ChatPanelOwner {
     this.stopListeningToChrome()
     this.clearFrameCheck()
     this.panel.dispose()
+    this.scmPanel.dispose()
     agentHealth.off('change', this.onAgentHealth)
     nodeRuntime.off('change', this.onNodeRuntime)
     developerTools.off('change', this.onDeveloperTools)

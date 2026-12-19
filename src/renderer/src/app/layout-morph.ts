@@ -404,9 +404,14 @@ export function useSidebarSlides(tab: string | null) {
 }
 
 export interface BarOptions {
-  /** Where the sidebar rests: its width on its side, 0 on the other */
+  /** Where the sidebars rest: their widths on their sides, 0 where there's none */
   left: number
   right: number
+  /**
+   * The part of that which doesn't slide: the source control sidebar's. While the chat's slides,
+   * the bars take where main has put it, and this beside it.
+   */
+  still: { left: number; right: number }
   /** The traffic lights are in this bar while the sidebar isn't on their side */
   lights: boolean
 }
@@ -418,7 +423,7 @@ export interface BarOptions {
  * frame restyles this one element.
  */
 export function useSidebarBar(ref: RefObject<HTMLElement | null>, options: BarOptions) {
-  const { left, right, lights } = options
+  const { left, right, lights, still } = options
   // After every render, as the bar may only just have mounted (the tab row, at a second tab).
   useLayoutEffect(() => {
     const el = ref.current
@@ -426,7 +431,10 @@ export function useSidebarBar(ref: RefObject<HTMLElement | null>, options: BarOp
     el.style.marginLeft = `${-left}px`
     el.style.marginRight = `${-right}px`
     const draw = () => {
-      const padding = barPadding(slide ?? { left, right }, lights)
+      const room = slide
+        ? { left: slide.left + still.left, right: slide.right + still.right }
+        : { left, right }
+      const padding = barPadding(room, lights)
       el.style.paddingLeft = `${padding.left}px`
       el.style.paddingRight = `${padding.right}px`
     }
@@ -450,14 +458,25 @@ export function barPadding(sidebar: { left: number; right: number }, lights: boo
   }
 }
 
-/** Where the chat sidebar rests beside the bars in `state`, and whether `lights` are in them. */
+/**
+ * Where the sidebars rest beside the bars in `state` (the chat's, and source control's on the
+ * other side), and whether `lights` are in them.
+ */
 export function sidebarRoom(
-  state: Pick<WindowState, 'sidebarSide' | 'sidebarWidth'>,
+  state: Pick<WindowState, 'sidebarSide' | 'sidebarWidth' | 'scmSide' | 'scmWidth'>,
   lights: boolean,
 ): BarOptions {
-  return {
-    left: state.sidebarSide === 'left' ? state.sidebarWidth : 0,
-    right: state.sidebarSide === 'right' ? state.sidebarWidth : 0,
-    lights,
-  }
+  const still = sidebarsRoom({ ...state, sidebarWidth: 0 })
+  const room = sidebarsRoom(state)
+  return { ...room, lights, still }
+}
+
+/** The room each side of the window leaves for the sidebars on it. */
+export function sidebarsRoom(
+  state: Pick<WindowState, 'sidebarSide' | 'sidebarWidth' | 'scmSide' | 'scmWidth'>,
+) {
+  const on = (side: 'left' | 'right') =>
+    (state.sidebarSide === side ? state.sidebarWidth : 0) +
+    (state.scmSide === side ? state.scmWidth : 0)
+  return { left: on('left'), right: on('right') }
 }

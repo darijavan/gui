@@ -309,6 +309,15 @@ export const SHORTCUTS = {
     group: 'chat',
     description: 'Show or hide the chat',
   },
+  toggleSourceControl: {
+    label: 'Show or Hide Source Control',
+    menuLabels: { show: 'Show Source Control', hide: 'Hide Source Control' },
+    // ⌘B's chat sidebar's partner, as VS Code's ⌥⌘B is its second sidebar's.
+    accelerator: 'Alt+CmdOrCtrl+B',
+    menu: 'view',
+    group: 'app',
+    description: 'Show or hide the source control panel: your changes, commits and branches',
+  },
   focusMessageBox: {
     label: 'Focus Message Box',
     accelerator: 'CmdOrCtrl+L',

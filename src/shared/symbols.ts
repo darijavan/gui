@@ -5,6 +5,7 @@ export const SYMBOLS = {
   ArrowLeft: 'arrow.left',
   ArrowRight: 'arrow.right',
   ArrowUp: 'arrow.up',
+  ArrowDown: 'arrow.down',
   ArrowDownCircle: 'arrow.down.circle',
   Bot: 'cpu',
   Brain: 'brain',
@@ -20,6 +21,8 @@ export const SYMBOLS = {
   CircleSlash: 'nosign',
   CircleUser: 'person.crop.circle',
   Clock: 'clock',
+  // Publishes a branch to its remote.
+  CloudUpload: 'icloud.and.arrow.up',
   Crop: 'crop',
   Ellipsis: 'ellipsis',
   ExternalLink: 'arrow.up.right',
@@ -29,6 +32,8 @@ export const SYMBOLS = {
   Folder: 'folder',
   FolderOpen: 'folder',
   FolderPlus: 'folder.badge.plus',
+  // Source control, and its branch.
+  GitBranch: 'arrow.triangle.branch',
   Globe: 'globe',
   History: 'clock.arrow.circlepath',
   Group: 'rectangle.dashed',
@@ -54,6 +59,8 @@ export const SYMBOLS = {
   Play: 'play.fill',
   Plus: 'plus',
   Redo2: 'arrow.uturn.forward',
+  // Sync Changes: pull, then push.
+  RefreshCw: 'arrow.triangle.2.circlepath',
   Reply: 'arrowshape.turn.up.left',
   RotateCw: 'arrow.clockwise',
   Search: 'magnifyingglass',

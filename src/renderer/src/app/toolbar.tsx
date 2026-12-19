@@ -1,4 +1,4 @@
-import { type FormEvent, useEffect, useRef, useState } from 'react'
+import { type FormEvent, type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { DEVICE_NAMES, isDeviceKind } from '../../../shared/device'
 import { TOOLBAR_HEIGHT } from '../../../shared/layout'
 import {
@@ -36,6 +36,7 @@ import {
   Crop,
   Ellipsis,
   Folder,
+  GitBranch,
   Globe,
   Group,
   Hand,
@@ -53,6 +54,7 @@ import {
   Ruler,
   Shapes,
   Smartphone,
+  SquareTerminal,
   Tablet,
 } from '../lib/icons'
 import { StatusDot } from '../lib/status'
@@ -109,8 +111,8 @@ const BOARD_GAP_MIN = 8
  * The order the project toolbar makes room in (toolbar-fit.ts): the viewport, Rulers and
  * Screenshot go into the "…" menu, then the update button drops its words, then the project
  * button drops the branch, then the
- * project's name, then Voice, then Select. Back, Forward and Reload are the address field's own; Record and the chat
- * button always stay. Shortcuts are in the tooltips, never shown as keys here.
+ * project's name, then Voice, then Select. Back, Forward and Reload are the address field's own; Record and the
+ * source control, terminal and chat buttons always stay. Shortcuts are in the tooltips, never shown as keys here.
  */
 const PROJECT_STEPS: FitStep[] = [
   { tool: 'viewport', to: 'hidden' },
@@ -289,6 +291,8 @@ export function Toolbar({ state }: { state: WindowState }) {
             />
           )}
 
+          {!state.remote && <SourceControlButton open={state.scmVisible} />}
+          {!state.remote && <TerminalButton open={state.drawer.open} />}
           {!state.remote && <ChatButton visible={state.chatVisible} />}
         </>
       ) : (
@@ -418,6 +422,37 @@ function RemotePicksPill({
         Clear
       </button>
     </span>
+  )
+}
+
+/** "Show source control" or "Hide source control", by whether its sidebar is open (⌥⌘B). */
+function SourceControlButton({ open }: { open: boolean }) {
+  return (
+    <IconButton
+      label={open ? 'Hide source control' : 'Show source control'}
+      shortcut="toggleSourceControl"
+      icon={GitBranch}
+      pressed={open}
+      onClick={() => gui.toggleSourceControl()}
+      className={HIT_AREA}
+    />
+  )
+}
+
+/**
+ * "Show terminal" or "Hide terminal", by whether the drawer is open (⌘J): a way to the
+ * terminal that a first-time user can see, rather than only a shortcut and the View menu.
+ */
+function TerminalButton({ open }: { open: boolean }) {
+  return (
+    <IconButton
+      label={open ? 'Hide terminal' : 'Show terminal'}
+      shortcut="toggleTerminal"
+      icon={SquareTerminal}
+      pressed={open}
+      onClick={() => gui.toggleTerminal()}
+      className={HIT_AREA}
+    />
   )
 }
 
@@ -1272,7 +1307,49 @@ export function focusAddressBar(frames = FOCUS_FRAMES) {
  * there's somewhere to go, then Reload once there's a page. They come and go at the field's
  * end, in room the address doesn't use, so neither the field's edges nor the address move.
  */
+/**
+ * Centers the address field on the toolbar rather than on the room between its neighbors,
+ * which have more on the right than the left: a margin on the field's side, never more than
+ * the room left beside it, so it doesn't shrink or overlap them. Only the field moves; the
+ * room it's in (what the toolbar's fit measures) keeps its size.
+ */
+function useCenteredOnBar(
+  room: RefObject<HTMLElement | null>,
+  field: RefObject<HTMLElement | null>,
+) {
+  useLayoutEffect(() => {
+    const space = room.current
+    const box = field.current
+    const bar = space?.parentElement
+    if (!space || !box || !bar) return
+    const center = () => {
+      const barRect = bar.getBoundingClientRect()
+      const style = getComputedStyle(bar)
+      const left = barRect.left + Number.parseFloat(style.paddingLeft)
+      const right = barRect.right - Number.parseFloat(style.paddingRight)
+      const spaceRect = space.getBoundingClientRect()
+      const width = Math.min(Number.parseFloat(getComputedStyle(box).maxWidth), spaceRect.width)
+      const spare = Math.max(0, spaceRect.width - width)
+      const wanted = (left + right) / 2 - (spaceRect.left + spaceRect.width / 2)
+      const offset = Math.round(Math.max(-spare / 2, Math.min(spare / 2, wanted)))
+      box.style.marginLeft = offset > 0 ? `${offset * 2}px` : ''
+      box.style.marginRight = offset < 0 ? `${-offset * 2}px` : ''
+    }
+    center()
+    const observer = new ResizeObserver(center)
+    observer.observe(bar)
+    observer.observe(space)
+    for (const child of bar.children) if (child !== space) observer.observe(child)
+    return () => observer.disconnect()
+    // The bar, its room and its neighbors are the same elements for the field's lifetime;
+    // whatever moves the room resizes one of them.
+  }, [room, field])
+}
+
 function AddressBar({ state }: { state: WindowState }) {
+  const room = useRef<HTMLDivElement>(null)
+  const field = useRef<HTMLFormElement>(null)
+  useCenteredOnBar(room, field)
   const { preview, devServer, project, setup } = state
   // The app's on a phone: its address to read, and Reload. A website is out of sight then.
   const phone = preview.target !== 'web' && appUp(state)
@@ -1321,8 +1398,8 @@ function AddressBar({ state }: { state: WindowState }) {
   }
 
   return (
-    <div data-fit-flex="" className="flex min-w-0 flex-1 items-center justify-center">
-      <form onSubmit={submit} className="no-drag w-full max-w-100 min-w-0">
+    <div ref={room} data-fit-flex="" className="flex min-w-0 flex-1 items-center justify-center">
+      <form ref={field} onSubmit={submit} className="no-drag w-full max-w-100 min-w-0">
         <Input
           id={ADDRESS_ID}
           aria-label="App address"

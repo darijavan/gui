@@ -6,6 +6,7 @@ import type { DeviceInput, PreviewTarget } from './device'
 import type { FindCommand, FindResult } from './find'
 import type { GitHubState } from './github'
 import type { GuiSound } from './sounds'
+import type { ScmDiff, ScmGroup, ScmPanelState, ScmTarget } from './source-control'
 import type { SymbolImages } from './symbols'
 import type { TooltipRequest } from './tooltip'
 import type {
@@ -122,6 +123,9 @@ export const Invoke = {
   boardChatCover: 'board:chat-cover',
   boardSharpen: 'board:sharpen',
   getRulers: 'rulers:get',
+  getScm: 'scm:get',
+  scmDiff: 'scm:diff',
+  scmBranchMenu: 'scm:branch-menu',
 } as const
 
 /** Renderer → main, fire and forget */
@@ -186,6 +190,7 @@ export const Send = {
   setShortcutsOpen: 'layout:shortcuts',
   toggleChat: 'chat:toggle',
   setDrawerOpen: 'drawer:open',
+  toggleTerminal: 'drawer:toggle-terminal',
   setDrawerHeight: 'drawer:height',
   focusPreview: 'drawer:focus-preview',
   showLogs: 'drawer:logs',
@@ -281,6 +286,21 @@ export const Send = {
   boardCamera: 'board:camera',
   boardOpenFrame: 'board:open-frame',
   boardSharpenCancel: 'board:sharpen-cancel',
+  /** The toolbar's Source Control button (⇧⌘G), and the panel's own Hide */
+  toggleSourceControl: 'scm:toggle',
+  scmRefresh: 'scm:refresh',
+  scmStage: 'scm:stage',
+  scmUnstage: 'scm:unstage',
+  scmDiscard: 'scm:discard',
+  scmCommit: 'scm:commit',
+  scmCreateBranch: 'scm:create-branch',
+  scmSync: 'scm:sync',
+  scmPublish: 'scm:publish',
+  scmDismissError: 'scm:dismiss-error',
+  scmTrust: 'scm:trust',
+  scmMoreMenu: 'scm:more-menu',
+  scmResize: 'scm:resize',
+  scmEndResize: 'scm:resize-end',
 } as const
 
 /** The most a single `writeTerminal` carries; the drawer sends longer pastes in pieces. */
@@ -333,6 +353,8 @@ export const Events = {
   board: 'board',
   /** Play one of Gui's synthesized chimes in the chrome renderer (`GuiSound`) */
   playSound: 'sound:play',
+  /** The source control panel's repo and place (`ScmPanelState`) */
+  scmPanel: 'scm:panel',
 } as const
 
 /** What a menu in main asks the board to do: rename a frame or the canvas in place, zoom to fit. */
@@ -711,6 +733,40 @@ export interface GuiApi {
    * output and the project's terminals. Opening it shows the tab it showed last.
    */
   setDrawerOpen(open: boolean): void
+  /** As ⌘J: shows the drawer on a terminal (started now if there's none) or hides it */
+  toggleTerminal(): void
+  /** As ⇧⌘G: shows or hides the source control panel */
+  toggleSourceControl(): void
+
+  /**
+   * The source control panel's page (main/tab-source-control.ts), from that page only: the
+   * repo as it is now, then each change to it.
+   */
+  getScm(): Promise<ScmPanelState | null>
+  onScmPanel(cb: (state: ScmPanelState) => void): Unsubscribe
+  /** A listed file's diff in its group; null once it isn't listed there */
+  scmDiff(path: string, group: ScmGroup): Promise<ScmDiff | null>
+  /** The branch menu at `at` in the page: switches there; 'create' for Create Branch… */
+  scmBranchMenu(at: Point): Promise<'create' | null>
+  scmRefresh(): void
+  scmStage(target: ScmTarget): void
+  scmUnstage(target: ScmTarget): void
+  /** Asks first, then throws the changes away */
+  scmDiscard(target: ScmTarget): void
+  scmCommit(message: string): void
+  scmCreateBranch(name: string): void
+  /** Pulls, then pushes */
+  scmSync(): void
+  /** Pushes a branch that tracks nothing yet, tracking it */
+  scmPublish(): void
+  scmDismissError(): void
+  /** The trust prompt, so git can run in the folder */
+  scmTrust(): void
+  /** The panel's "…" menu at `at` in the page */
+  scmMoreMenu(at: Point): void
+  /** Its edge toward the canvas, dragged by `dx` */
+  scmResize(dx: number): void
+  scmEndResize(): void
   /** Remembers how tall the user made the drawer's terminal area (`WindowState.drawerHeight`) */
   setDrawerHeight(height: number): void
   /** The keyboard to the preview: the drawer hid while it had it, so it isn't left nowhere */
