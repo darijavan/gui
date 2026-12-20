@@ -193,10 +193,9 @@ console.log(
 
 // Isolate main-process production from old full-turn JSON work with screenshot payloads.
 const screenshotTurn = fixture()
-screenshotTurn.preview = {
-  before: 'data:image/jpeg;base64,'.concat('s'.repeat(256 * 1024)),
-  after: null,
-}
+screenshotTurn.attachments = [
+  { name: 'reference.jpg', thumbnail: 'data:image/jpeg;base64,'.concat('s'.repeat(256 * 1024)) },
+]
 screenshotTurn.items = [
   { kind: 'text', id: 'large-answer', text: 'x'.repeat(1024 * 1024) },
   ...Array.from({ length: 100 }, (_, index) => ({

@@ -32,9 +32,9 @@ test('a follow-up on a turn Gui closing cut short tells the agent it stopped par
   const said = (blocks: ReturnType<typeof describeFollowUp>) =>
     blocks.flatMap((block) => (block.type === 'text' ? [block.text] : [])).join('\n')
   const partway = 'Gui closed while you were working on it, so you stopped partway.'
-  expect(said(describeFollowUp({ ...turn, interrupted: true }, false))).toContain(
+  expect(said(describeFollowUp({ ...turn, interrupted: true }, null))).toContain(
     `You replied:\n> Changing the header.\n${partway}`,
   )
   // Stopped by the user, it's an ordinary follow-up.
-  expect(said(describeFollowUp(turn, false))).not.toContain('Gui closed')
+  expect(said(describeFollowUp(turn, null))).not.toContain('Gui closed')
 })

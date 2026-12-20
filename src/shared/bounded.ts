@@ -87,6 +87,19 @@ export const MAX_ASSET_PNG_BYTES = 12 * 1024 * 1024
 export const MAX_ASSET_BYTES = 16 * 1024 * 1024
 
 /**
+ * A turn's before and after pictures (turn-shots.ts) are kept up to this long edge: sharp in a
+ * widened chat on a 2× screen, and about 100–250 KB as a JPEG.
+ */
+export const MAX_TURN_SHOT_EDGE = 1600
+/** One picture's bytes, at most; one bigger isn't kept (or served). */
+export const MAX_TURN_SHOT_BYTES = 1024 * 1024
+/**
+ * All of a project's turn pictures: past this, the oldest go first, even ones a chat still
+ * shows (its turn then has no comparison). About 1,000 turns' worth.
+ */
+export const MAX_TURN_SHOTS_BYTES = 256 * 1024 * 1024
+
+/**
  * Characters of a tool step's title a chat keeps. Agents send the whole command as the title,
  * a heredoc's file and all: of 46,490 commands in real Claude Code sessions the longest was
  * 36,066 characters and one in 2,000 was over this. The chat shows one line of it. A step's

@@ -688,10 +688,11 @@ test('an area dragged in design mode goes to the chat, and the phone gets none o
   ])
   expect(said(context as ToolResult)).toContain("of the iPhone's screen")
   await expect
-    .poll(async () => (await session.chatSnapshot()).turns.at(-1)?.preview?.after ?? '', {
-      timeout: 20_000,
-    })
-    .toMatch(/^data:image/)
+    .poll(
+      async () => (await session.chatSnapshot()).turns.at(-1)?.comparison?.element?.after ?? '',
+      { timeout: 20_000 },
+    )
+    .toMatch(/^gui-shot:\/\//)
 })
 
 test('the agent can switch the preview between web and iPhone with preview_device', async ({

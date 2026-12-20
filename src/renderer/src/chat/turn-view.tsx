@@ -27,6 +27,7 @@ import {
   ArrowRight,
   Brain,
   Check,
+  ChevronsLeftRight,
   Circle,
   CircleDot,
   CircleSlash,
@@ -37,6 +38,7 @@ import {
   Globe,
   Hand,
   Info,
+  Maximize2,
   MousePointer2,
   Pencil,
   Play,
@@ -55,7 +57,16 @@ import { PathText } from '../lib/path-text'
 import { Badge } from '../lib/status'
 import { Card, GroupLabel, Thumbnail } from '../lib/surface'
 import { duration } from '../lib/time'
-import { Button, IconButton, Kbd, PRESS, Spinner, TextButton, Toggle, withCode } from '../lib/ui'
+import {
+  Button,
+  IconButton,
+  Kbd,
+  SegmentedControl,
+  Spinner,
+  TextButton,
+  Toggle,
+  withCode,
+} from '../lib/ui'
 import { shortName } from './images'
 import { Markdown } from './markdown'
 import { fileNames, permissionQuestion } from './permission-labels'
@@ -1530,68 +1541,190 @@ function Working({ since }: { since: number }) {
   )
 }
 
+type ComparisonView = 'element' | 'page'
+
+const VIEWS: readonly ComparisonView[] = ['element', 'page']
+const VIEW_LABEL: Record<ComparisonView, string> = { element: 'Element', page: 'Page' }
+/** How far an arrow key moves the split (percent of the width); with Shift, BIG_STEP. */
+const STEP = 5
+const BIG_STEP = 20
+
 /**
- * The picked element before the turn and after hot reload, in frames of the same size.
- * Both images frame the same area, so they line up as they are; when the element changed
- * size, the before image sits where it was inside the after image's larger area (`frame`).
+ * How the preview looked before the turn and after hot reload: one picture over the other,
+ * the "before" on the left of a split the user drags (or moves with the arrow keys) across.
+ * With a pick it opens on the element, and Page shows the part of the page that was in view.
+ * A view whose pictures are gone (cleared with old chats) is left out.
  */
 function Comparison({ turn }: { turn: Turn }) {
+  const [chosen, setChosen] = useTurnPresentation<ComparisonView | null>('comparison:view', null)
   const [large, setLarge] = useTurnPresentation('comparison:large', false)
-  /** The after image's width over its height, when there's no frame to say it. */
+  const [split, setSplit] = useTurnPresentation('comparison:split', 50)
+  const [gone, setGone] = useTurnPresentation<readonly ComparisonView[]>('comparison:gone', [])
+  /** The element's picture's width over its height, when there's no size or frame to say it. */
   const [loadedRatio, setLoadedRatio] = useTurnPresentation<number | null>('comparison:ratio', null)
-  const preview = turn.preview
-  // Without an after image there's nothing to compare yet (or the change wasn't on screen).
-  if (!preview?.after) return null
-  const shots = [
-    { label: 'Before', src: preview.before },
-    { label: 'After', src: preview.after },
-  ] as const
-  // Frames take the shot's shape, up to a cap, so a tall element isn't shrunk into a strip.
-  const shape = preview.frame ?? preview.size
+  const comparison = turn.comparison
+  const views = VIEWS.filter((each) => comparison?.[each] && !gone.includes(each))
+  const view = chosen && views.includes(chosen) ? chosen : views[0]
+  if (!comparison || !view) return null
+  const missing = () => setGone((list) => (list.includes(view) ? list : [...list, view]))
+  const element = view === 'element' ? comparison.element : undefined
+  const page = view === 'page' ? comparison.page : undefined
+  // The element's frame takes the picture's shape, up to a cap, so a tall element isn't
+  // shrunk into a strip; the page's is the viewport's.
+  const shape = page ?? element?.frame ?? element?.size
   const ratio = shape ? shape.width / shape.height : loadedRatio
   // A long strip (a heading, a nav bar) fit whole would be a hairline: it fills the frame's
   // height (or width) instead, from its start, so its first words read.
-  const strip = !ratio ? null : ratio > 4 ? 'wide' : ratio < 1 / 4 ? 'tall' : null
+  const strip = !element || !ratio ? null : ratio > 4 ? 'wide' : ratio < 1 / 4 ? 'tall' : null
+  const layer = (which: 'before' | 'after') => {
+    if (page) {
+      return (
+        <img
+          src={page[which]}
+          alt=""
+          draggable={false}
+          onError={missing}
+          className="size-full object-contain"
+        />
+      )
+    }
+    if (!element) return null
+    return (
+      <Shot
+        src={element[which]}
+        label=""
+        frame={element.frame ?? null}
+        before={which === 'before'}
+        strip={strip}
+        onRatio={which === 'after' ? setLoadedRatio : undefined}
+        onError={missing}
+      />
+    )
+  }
+  const move = (to: number) => setSplit(Math.min(100, Math.max(0, to)))
+  const at = (target: HTMLElement, clientX: number) => {
+    const box = target.getBoundingClientRect()
+    return box.width > 0 ? ((clientX - box.left) / box.width) * 100 : 50
+  }
   return (
-    <div
-      className={cn('grid gap-2', large ? 'grid-cols-1' : 'grid-cols-2', turn.reverted && UNDONE)}
-    >
-      {shots.map(
-        (shot) =>
-          shot.src && (
-            <figure key={shot.label} className="flex min-w-0 flex-col gap-1">
-              <GroupLabel as="figcaption">{shot.label}</GroupLabel>
-              <button
-                type="button"
-                aria-expanded={large}
-                title={large ? 'Show smaller' : 'Show larger'}
-                onClick={() => setLarge(!large)}
-                // The page's own color (from the image), so a frame reads as a window onto it.
-                style={{
-                  backgroundColor: preview.fill ?? undefined,
-                  aspectRatio: ratio ?? undefined,
-                }}
-                // A window onto the page, so no hover fill over it: the border strengthens.
-                className={cn(
-                  'flex min-h-12 w-full items-center justify-center overflow-hidden rounded-md border border-line bg-canvas transition-[border-color,opacity] hover:border-line-strong',
-                  PRESS,
-                  !ratio && (large ? 'h-48' : 'h-24'),
-                  large ? 'max-h-128' : 'max-h-64',
-                )}
-              >
-                <Shot
-                  src={shot.src}
-                  label={shot.label}
-                  frame={preview.frame ?? null}
-                  before={shot.label === 'Before'}
-                  strip={strip}
-                  onRatio={shot.label === 'After' ? setLoadedRatio : undefined}
-                />
-              </button>
-            </figure>
-          ),
+    <figure className={cn('flex min-w-0 flex-col gap-1.5', turn.reverted && UNDONE)}>
+      <figcaption className="flex min-h-7 items-center gap-2">
+        {views.length > 1 ? (
+          <SegmentedControl
+            label="Compare"
+            segments={views.map((each) => ({ value: each, label: VIEW_LABEL[each] }))}
+            value={view}
+            onChange={setChosen}
+          />
+        ) : (
+          <GroupLabel>{VIEW_LABEL[view]}</GroupLabel>
+        )}
+        <span className="flex-1" />
+        <IconButton
+          size="sm"
+          icon={Maximize2}
+          label={large ? 'Show smaller' : 'Show larger'}
+          pressed={large}
+          aria-expanded={large}
+          onClick={() => setLarge(!large)}
+        />
+      </figcaption>
+      <div
+        role="slider"
+        tabIndex={0}
+        aria-label={`${VIEW_LABEL[view]} before and after`}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={Math.round(split)}
+        aria-valuetext={`${Math.round(split)}% before`}
+        title="Drag to compare before and after"
+        onPointerDown={(event) => {
+          if (event.button !== 0) return
+          event.currentTarget.setPointerCapture(event.pointerId)
+          move(at(event.currentTarget, event.clientX))
+        }}
+        onPointerMove={(event) => {
+          if (event.currentTarget.hasPointerCapture(event.pointerId))
+            move(at(event.currentTarget, event.clientX))
+        }}
+        onKeyDown={(event) => {
+          const step = event.shiftKey ? BIG_STEP : STEP
+          const to =
+            event.key === 'ArrowLeft' || event.key === 'ArrowDown'
+              ? split - step
+              : event.key === 'ArrowRight' || event.key === 'ArrowUp'
+                ? split + step
+                : event.key === 'Home'
+                  ? 0
+                  : event.key === 'End'
+                    ? 100
+                    : null
+          if (to === null) return
+          event.preventDefault()
+          move(to)
+        }}
+        // The page's own color (from the picture), so a frame reads as a window onto it.
+        style={{ backgroundColor: element?.fill ?? undefined, aspectRatio: ratio ?? undefined }}
+        className={cn(
+          'relative min-h-12 w-full cursor-ew-resize touch-none select-none overflow-hidden rounded-md border border-line bg-canvas outline-none transition-[border-color] hover:border-line-strong focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-muted',
+          !ratio && (large ? 'h-48' : 'h-24'),
+          large ? 'max-h-128' : 'max-h-64',
+        )}
+      >
+        <div className="absolute inset-0 flex items-center justify-center">{layer('after')}</div>
+        <div
+          className="absolute inset-0 flex items-center justify-center"
+          style={{
+            clipPath: `inset(0 ${100 - split}% 0 0)`,
+            backgroundColor: element?.fill ?? undefined,
+          }}
+        >
+          {layer('before')}
+        </div>
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-y-0 w-0.5 -translate-x-1/2 bg-knob shadow-[0_0_0_1px_var(--edge)]"
+          style={{ left: `${split}%` }}
+        >
+          <span className="absolute top-1/2 left-1/2 flex size-5 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-knob text-tile shadow-control">
+            <ChevronsLeftRight className="size-3" aria-hidden="true" />
+          </span>
+        </div>
+        <ShotLabel side="left" hidden={split < 15}>
+          Before
+        </ShotLabel>
+        <ShotLabel side="right" hidden={split > 85}>
+          After
+        </ShotLabel>
+      </div>
+    </figure>
+  )
+}
+
+/**
+ * "Before" or "After" in a bottom corner of the comparison, where a page has least to read,
+ * out of the way once the split covers it.
+ */
+function ShotLabel({
+  side,
+  hidden,
+  children,
+}: {
+  side: 'left' | 'right'
+  hidden: boolean
+  children: ReactNode
+}) {
+  return (
+    <span
+      aria-hidden="true"
+      className={cn(
+        'pointer-events-none absolute bottom-1.5 rounded-sm bg-tile/70 px-1.5 py-0.5 text-caption font-medium text-tile-fg transition-opacity',
+        side === 'left' ? 'left-1.5' : 'right-1.5',
+        hidden && 'opacity-0',
       )}
-    </div>
+    >
+      {children}
+    </span>
   )
 }
 
@@ -1602,6 +1735,7 @@ function Shot({
   before,
   strip,
   onRatio,
+  onError,
 }: {
   src: string
   label: string
@@ -1611,12 +1745,16 @@ function Shot({
   strip: 'wide' | 'tall' | null
   /** Reports the image's width over its height once it loads */
   onRatio?: (ratio: number) => void
+  /** The picture couldn't be loaded (it was cleared) */
+  onError?: () => void
 }) {
   if (!frame) {
     return (
       <img
         src={src}
         alt={label}
+        draggable={false}
+        onError={onError}
         onLoad={(event) => {
           const { naturalWidth, naturalHeight } = event.currentTarget
           if (naturalHeight > 0) onRatio?.(naturalWidth / naturalHeight)
@@ -1636,8 +1774,9 @@ function Shot({
   return (
     <svg
       viewBox={`0 0 ${frame.width} ${frame.height}`}
-      role="img"
-      aria-label={label}
+      role={label ? 'img' : undefined}
+      aria-label={label || undefined}
+      aria-hidden={label ? undefined : true}
       className="size-full"
       preserveAspectRatio={
         strip === 'wide' ? 'xMinYMid slice' : strip === 'tall' ? 'xMidYMin slice' : undefined
@@ -1645,6 +1784,7 @@ function Shot({
     >
       <image
         href={src}
+        onError={onError}
         x={area.x}
         y={area.y}
         width={area.width}

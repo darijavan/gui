@@ -8,7 +8,14 @@ import type {
   RequestPermissionRequest,
   SessionNotification,
 } from '@agentclientprotocol/sdk'
-import { app, BrowserWindow, dialog, type MessageBoxOptions } from 'electron'
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  type MessageBoxOptions,
+  type NativeImage,
+  nativeImage,
+} from 'electron'
 import { autoAnswersFor } from '../shared/auto-answer'
 import {
   boundedLocations,
@@ -35,7 +42,6 @@ import {
   needsSetup,
   type PageCommentOptions,
   type Picked,
-  type PreviewFrame,
   type Problem,
   primaryPick,
   type QueuedMessage,
@@ -45,6 +51,7 @@ import {
   type TextEdit,
   type ToolStatus,
   type Turn,
+  type TurnComparison,
   type TurnItem,
   type TurnStatus,
   type Version,
@@ -124,9 +131,16 @@ import {
   sessionMessageRole,
   subagentPatch,
 } from './subagents'
-import { cornerColor, thumbnail, thumbnailSize } from './thumbnail'
+import { cornerColor } from './thumbnail'
 import { ToolReach, toolReachText } from './tool-reach'
 import { isTrusted } from './trust'
+import {
+  type ElementAfter,
+  encodeTurnShot,
+  type PageBefore,
+  readTurnShot,
+  type TurnShots,
+} from './turn-shots'
 
 type SessionUpdate = SessionNotification['update']
 type SubagentUpdate = Extract<SessionUpdate, { sessionUpdate: 'subagent_update' }>
@@ -170,6 +184,13 @@ export interface ChatOptions {
   startupReport: (tools: boolean) => string
   /** A canvas's layout file, which Gui writes itself (see `BoardLayout`); absent in a project */
   layout?: BoardLayout
+  /** Where a turn's before and after pictures are kept; absent where there are none */
+  shots?: TurnShots
+  /**
+   * The page in view as a turn starts, for its "before" picture; null when the preview
+   * isn't showing the app (hidden, a phone, a canvas)
+   */
+  capturePage?: () => Promise<PageBefore | null>
 }
 
 /**
@@ -210,6 +231,13 @@ interface TurnRecord {
   steered: string[]
   /** The user said the message aloud (`sendComment`): its prompt says a word may be misheard */
   spoken?: boolean
+  /**
+   * The picked element's picture as it was picked, for the turn's comparison: in memory until
+   * the turn's "after" is taken, and only saved then (`setComparison`)
+   */
+  elementBefore?: string | null
+  /** The page in view as the turn started, the same way */
+  pageBefore?: PageBefore | null
 }
 
 /** A message as the queue holds it: what it shows (`item`) and what it takes (`payload`). */
@@ -1339,27 +1367,30 @@ export class ChatController extends EventEmitter<ChatEvents> {
     const earlier = followUp
       ? this.records.find((other) => other.turn.id === followUp.turnId)?.turn
       : null
-    const blocks = buildPrompt({
-      text: item.prompt,
-      selection: payload.selection,
-      viewport: payload.viewport,
-      guides: this.options.guides?.() ?? null,
-      board: this.options.board?.() ?? null,
-      problems: [],
-      preamble: false,
-      tools: this.agentHasTools,
-      websites: opensWebsites(agent.agentId),
-      images: info.supportsImages,
-      attachments: payload.images,
-      followUp: earlier ? describeFollowUp(earlier, info.supportsImages) : [],
-      textEdit: payload.textEdit ?? null,
-      spoken: payload.spoken === true,
-    })
     const epoch = this.epoch
     const stillPrompting = () => this.live(epoch) && this.prompting?.record === record
     if (queued) this.steering.add(item.id)
     let injected = false
     try {
+      // Read before the steer goes, inside the try: the message is marked as on its way first,
+      // so the queue never sends it as a turn of its own meanwhile.
+      const followed = earlier ? await this.followUpAfter(earlier, info.supportsImages) : null
+      const blocks = buildPrompt({
+        text: item.prompt,
+        selection: payload.selection,
+        viewport: payload.viewport,
+        guides: this.options.guides?.() ?? null,
+        board: this.options.board?.() ?? null,
+        problems: [],
+        preamble: false,
+        tools: this.agentHasTools,
+        websites: opensWebsites(agent.agentId),
+        images: info.supportsImages,
+        attachments: payload.images,
+        followUp: earlier ? describeFollowUp(earlier, followed) : [],
+        textEdit: payload.textEdit ?? null,
+        spoken: payload.spoken === true,
+      })
       // Just after the prompt goes, the agent may not have the turn under way yet: it
       // answers 'promptRequired', so ask again for a moment while the turn lasts.
       for (let attempt = 0; attempt < STEER_ATTEMPTS && stillPrompting(); attempt++) {
@@ -1581,19 +1612,101 @@ export class ChatController extends EventEmitter<ChatEvents> {
     return record?.turn.id ?? null
   }
 
-  /** Adds the after-hot-reload image of the picked element to a finished turn. */
-  setPreviewAfter(turnId: string, after: string | null, frame: PreviewFrame | null = null) {
+  /**
+   * What a finished turn's "after" pictures are taken for: whether it has the picked
+   * element's "before", and the page's (where it was in the page). Null once there's nothing
+   * to compare, or it was compared already.
+   */
+  comparisonBefore(turnId: string) {
     const record = this.records.find((r) => r.turn.id === turnId)
-    if (!record || !after) return
-    const before = record.turn.preview?.before ?? null
-    record.turn.preview = {
-      before,
-      after,
-      frame,
-      size: thumbnailSize(after),
-      fill: cornerColor(after),
+    if (!record || (!record.elementBefore && !record.pageBefore)) return null
+    const page = record.pageBefore
+    return {
+      element: !!record.elementBefore,
+      page: page ? { area: page.area, url: page.url, viewportWidth: page.viewportWidth } : null,
     }
+  }
+
+  /**
+   * Saves a finished turn's before and after pictures and shows them in it: each view whose
+   * "before" was taken and whose "after" is given. Once only: the "befores" go either way.
+   */
+  async setComparison(
+    turnId: string,
+    after: { element?: ElementAfter | null; page?: NativeImage | null },
+  ) {
+    const record = this.records.find((r) => r.turn.id === turnId)
+    const shots = this.options.shots
+    if (!record) return
+    const { elementBefore, pageBefore } = record
+    this.dropBefores(record)
+    if (!shots) return
+    const comparison: TurnComparison = {}
+    const saved: string[] = []
+    const save = async (jpeg: Buffer) => {
+      const url = await shots.save(jpeg)
+      if (url) saved.push(url)
+      return url
+    }
+    if (elementBefore && after.element) {
+      const before = encodeTurnShot(nativeImage.createFromDataURL(elementBefore))
+      const shown = encodeTurnShot(after.element.image)
+      if (before && shown) {
+        const [beforeUrl, afterUrl] = [await save(before.jpeg), await save(shown.jpeg)]
+        if (beforeUrl && afterUrl) {
+          comparison.element = {
+            before: beforeUrl,
+            after: afterUrl,
+            size: shown.size,
+            frame: after.element.frame,
+            fill: cornerColor(after.element.image),
+          }
+        }
+      }
+    }
+    if (pageBefore && after.page) {
+      const before = encodeTurnShot(pageBefore.image)
+      // Scaled to the "before": the slider lays one over the other.
+      const shown = before && encodeTurnShot(after.page, before.size)
+      if (before && shown) {
+        const [beforeUrl, afterUrl] = [await save(before.jpeg), await save(shown.jpeg)]
+        if (beforeUrl && afterUrl) {
+          comparison.page = { before: beforeUrl, after: afterUrl, ...before.size }
+        }
+      }
+    }
+    // The chat closed, or the turn was replaced, while they were saved.
+    if (this.disposed || !this.records.includes(record) || record.turn.comparison) {
+      await shots.discard(saved)
+      return
+    }
+    const kept = [comparison.element?.before, comparison.element?.after]
+      .concat([comparison.page?.before, comparison.page?.after])
+      .filter((url): url is string => !!url)
+    // A view missing a picture isn't kept: its other picture goes too.
+    await shots.discard(saved.filter((url) => !kept.includes(url)))
+    if (!comparison.element && !comparison.page) return
+    record.turn.comparison = comparison
     this.flushTurn(record)
+  }
+
+  /** How the element a followed-up turn changed looked after it, for an agent that sees images. */
+  private followUpAfter(turn: Turn, images: boolean) {
+    return images ? readTurnShot(turn.comparison?.element?.after) : Promise.resolve(null)
+  }
+
+  private dropBefores(record: TurnRecord) {
+    record.elementBefore = null
+    record.pageBefore = null
+  }
+
+  /** The page in view now, for a turn's "before"; null when there's none to take. */
+  private async capturePageBefore() {
+    if (!this.options.shots || !this.options.capturePage) return null
+    return this.options.capturePage().catch((error: unknown) => {
+      console.error('[gui] failed to picture the page before a turn', error)
+      return null
+    })
   }
 
   async redo() {
@@ -1638,6 +1751,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
     if (this.disposed) return this.history.close()
     this.epoch++
     this.disposed = true
+    this.options.shots?.dispose()
     this.syncKeepAwake()
     this.lastSent = null
     agentHealth.off('change', this.refreshModels)
@@ -1707,12 +1821,6 @@ export class ChatController extends EventEmitter<ChatEvents> {
         index: this.records.length,
         prompt,
         context: withoutScreenshots(selection),
-        // The after image is added by the window once the change has hot-reloaded. A queued
-        // pick's crop predates the turns that ran before it, so it can't stand for "before".
-        preview:
-          shown?.screenshot && !queued
-            ? { before: thumbnail(shown.screenshot), after: null }
-            : null,
         items: [],
         status: 'running',
         error: null,
@@ -1736,6 +1844,9 @@ export class ChatController extends EventEmitter<ChatEvents> {
       settled: Promise.resolve(),
       steered: queued?.steered ?? [],
       ...(spoken ? { spoken } : {}),
+      // The "after" is taken by the window once the change has hot-reloaded. A queued pick's
+      // crop predates the turns that ran before it, so it can't stand for "before".
+      elementBefore: shown?.screenshot && !queued ? shown.screenshot : null,
     }
     this.records.push(record)
     this.setActive(record)
@@ -1958,7 +2069,13 @@ export class ChatController extends EventEmitter<ChatEvents> {
           this.syncKeepAwake()
         }
       }
-      record.before = await this.trySnapshot(record, `before message ${record.turn.index + 1}`)
+      // The page as it is before the agent starts, taken alongside the files.
+      const [before, page] = await Promise.all([
+        this.trySnapshot(record, `before message ${record.turn.index + 1}`),
+        record.command === 'alone' ? null : this.capturePageBefore(),
+      ])
+      record.before = before
+      record.pageBefore = page
       if (stopped()) {
         status = 'cancelled'
         return
@@ -1982,6 +2099,10 @@ export class ChatController extends EventEmitter<ChatEvents> {
       const earlier = followUp
         ? this.records.find((other) => other.turn.id === followUp.turnId)?.turn
         : null
+      const followed =
+        earlier && record.command !== 'alone'
+          ? await this.followUpAfter(earlier, info.supportsImages)
+          : null
       const blocks: ContentBlock[] =
         record.command === 'alone'
           ? []
@@ -2002,7 +2123,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
               websites: opensWebsites(agent.agentId),
               images: info.supportsImages,
               attachments: images,
-              followUp: earlier ? describeFollowUp(earlier, info.supportsImages) : [],
+              followUp: earlier ? describeFollowUp(earlier, followed) : [],
               textEdit: record.turn.textEdit ?? null,
               spoken: record.spoken === true,
             })
@@ -2104,6 +2225,8 @@ export class ChatController extends EventEmitter<ChatEvents> {
           record.turn.changes = await this.turnChanges(record.before, record.after)
         }
       }
+      // Nothing to compare: the "befores" go without being saved.
+      if (status !== 'done' || !record.turn.changes?.length) this.dropBefores(record)
       slot?.release()
       this.settleSubagents(record, status)
       // Only now is the turn over; reporting it earlier would let a send race the snapshot.

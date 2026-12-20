@@ -208,6 +208,7 @@ import { showToolbarMenu, toolbarMenuItems } from './toolbar-menu'
 import { hideWindowTooltip } from './tooltip'
 import { prepareTranscription } from './transcribe'
 import { isTrusted } from './trust'
+import { registerTurnShotProtocol } from './turn-shots'
 import {
   checkForUpdatesByHand,
   offerMoveToApplications,
@@ -2599,6 +2600,7 @@ if (!app.requestSingleInstanceLock()) {
     lockDownSessions()
     registerRecordingProtocol()
     registerThumbProtocol()
+    registerTurnShotProtocol()
     registerIpc()
     watchKeepAwake()
     // Listens for other agents if the user turned that on (Settings → Agents). Before any

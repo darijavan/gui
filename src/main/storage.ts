@@ -7,6 +7,7 @@ import { erasePhones } from './device/registry'
 import { claimedHistoryFiles, historyFile } from './history'
 import { recordingProjectKey } from './recordings'
 import { parseRemotePreviewUrl } from './remote-url'
+import { turnShotProjectKey, turnShotsDir } from './turn-shots'
 
 /** Session partition the previewed local apps run in; its cookies and storage persist. */
 export const PREVIEW_PARTITION = 'persist:gui-preview'
@@ -36,14 +37,21 @@ async function sizeOf(path: string): Promise<number> {
 }
 
 export async function measureStorage(): Promise<StorageUsage> {
-  const [chats, checkpoints, previewData, remotePreviewData, recordings] = await Promise.all([
-    sizeOf(dirs.chats()),
-    sizeOf(dirs.checkpoints()),
-    sizeOf(dirs.previewData()),
-    sizeOf(remotePreviewDir()),
-    sizeOf(join(app.getPath('userData'), 'recordings')),
-  ])
-  return { chats: chats + recordings, checkpoints, previewData: previewData + remotePreviewData }
+  const [chats, checkpoints, previewData, remotePreviewData, recordings, shots] = await Promise.all(
+    [
+      sizeOf(dirs.chats()),
+      sizeOf(dirs.checkpoints()),
+      sizeOf(dirs.previewData()),
+      sizeOf(remotePreviewDir()),
+      sizeOf(join(app.getPath('userData'), 'recordings')),
+      sizeOf(turnShotsDir()),
+    ],
+  )
+  return {
+    chats: chats + recordings + shots,
+    checkpoints,
+    previewData: previewData + remotePreviewData,
+  }
 }
 
 /** Removes everything in `dir` except the named entries. */
@@ -95,6 +103,8 @@ export async function clearStorage(kind: StorageKind, openRoots: string[]) {
       join(app.getPath('userData'), 'recordings'),
       new Set(openRoots.map(recordingProjectKey)),
     )
+    // Turn pictures go with their chats: an open project's chat still shows its own.
+    await clearDir(turnShotsDir(), new Set(openRoots.map(turnShotProjectKey)))
     const keep = await Promise.all(openRoots.map(async (root) => basename(await historyFile(root))))
     await clearDir(
       dirs.chats(),

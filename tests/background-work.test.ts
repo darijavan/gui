@@ -43,7 +43,7 @@ function chat(prompt: string): SavedChat {
         startedAt: 1,
         endedAt: 2,
         changes: null,
-        preview: null,
+        comparison: null,
       },
     ],
   }

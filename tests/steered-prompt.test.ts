@@ -29,7 +29,7 @@ const turn: Turn = {
 
 describe('steered messages', () => {
   test('a follow-up quotes them after what the user first asked, in order', () => {
-    const said = text(describeFollowUp(turn, false))
+    const said = text(describeFollowUp(turn, null))
     expect(said).toContain(
       'They asked:\n> Make the header blue\nWhile you worked on it, they added:',
     )
@@ -41,7 +41,7 @@ describe('steered messages', () => {
 
   test('a follow-up on a turn without them says nothing of them', () => {
     const plain = { ...turn, items: turn.items.filter((item) => item.kind !== 'steer') }
-    expect(text(describeFollowUp(plain, false))).not.toContain('they added')
+    expect(text(describeFollowUp(plain, null))).not.toContain('they added')
   })
 
   test('a retry carries them, quoted, and nothing when there were none', () => {

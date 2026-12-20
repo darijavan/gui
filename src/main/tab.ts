@@ -235,7 +235,6 @@ import { SourceControlPanel } from './tab-source-control'
 import { Terminals } from './terminals'
 import { collapseText, rewriteText } from './text-edit'
 import { openAsText } from './text-editor'
-import { thumbnail } from './thumbnail'
 import { hideWindowTooltip, windowTooltip } from './tooltip'
 import {
   agreeTo,
@@ -248,6 +247,7 @@ import {
   trust,
   trustedScripts,
 } from './trust'
+import { type ElementAfter, type PageBefore, pageAddress, TurnShots } from './turn-shots'
 import { currentOffer, updateOffer } from './updates'
 import { Variations } from './variations'
 import { placePreview, ViewportEmulation, type Zoom, zoomed } from './viewport'
@@ -700,6 +700,8 @@ export class ProjectTab implements ChatPanelOwner {
   private openingRemote: string | null = null
   /** Pending "after" capture and re-highlight of the element a finished turn edited. */
   private rehighlightTimer: NodeJS.Timeout | null = null
+  /** When a turn that changed files last ended: hot reload may not have shown it yet. */
+  private turnChangedAt = 0
   /** Ends the agent's walkthrough a little after its turn did */
   private guideEndTimer: NodeJS.Timeout | null = null
   /** This tab's opening began without a chat, so the chat was hidden (`holdChat`) */
@@ -2244,7 +2246,11 @@ export class ProjectTab implements ChatPanelOwner {
       // A canvas's folders stay, even when undoing its first turn empties them.
       keepDirs: board ? [FRAMES_DIR, 'assets'] : undefined,
     })
-    const chat = new ChatController(root, checkpoints, {
+    const shots = new TurnShots(root)
+    void shots
+      .sweep(() => chatReferences(root).then((found) => found?.shots ?? null))
+      .catch((error: unknown) => console.error('[gui] failed to clean up turn pictures', error))
+    const chat: ChatController = new ChatController(root, checkpoints, {
       agentId: this.state.agentId,
       docked: getPrefs().chatSidebar,
       saved,
@@ -2256,6 +2262,8 @@ export class ProjectTab implements ChatPanelOwner {
       board: board ? () => this.promptBoard() : undefined,
       startupReport: (tools) => startupReport(this.state, this.getLogs(), tools),
       layout: board ? boardLayout(board, checkpoints, current) : undefined,
+      shots,
+      capturePage: () => this.pageBefore(chat),
     })
     this.bindChat(chat, this.waitingNotice(chat, root, resources))
     resources.chat = chat
@@ -2497,18 +2505,26 @@ export class ProjectTab implements ChatPanelOwner {
       // The agent may have just set the project up; it's left alone while it works.
       if (this.appWatcher) void this.checkForApp()
       const shown = primaryPick(turn.context)
-      if (turn.status === 'done' && shown && turn.changes?.length) {
-        const selector = isRegion(shown) ? undefined : shown.selector
+      const changed = turn.status === 'done' && !!turn.changes?.length
+      if (changed) this.turnChangedAt = Date.now()
+      const before = changed ? chat.comparisonBefore(turn.id) : null
+      if (changed && (shown || before)) {
+        const selector = shown && !isRegion(shown) ? shown.selector : undefined
         if (this.rehighlightTimer) clearTimeout(this.rehighlightTimer)
         const generation = this.rehighlightGeneration
         this.rehighlightTimer = setTimeout(() => {
           this.rehighlightTimer = null
-          // After hot reload: show how it looks now, then point at it again. A queued turn or
-          // a pick that started meanwhile still gets this turn's "after", just no highlight,
-          // unless that turn has already started on tools: the preview may show its changes.
-          if (chat.activeTurnUsedTools()) return
-          void this.captureAfter(chat, turn.id, shown).then(() => {
-            if (generation === this.rehighlightGeneration) void this.highlightSelector(selector)
+          // After hot reload: picture how it looks now, then point at the element again. A
+          // queued turn or a pick that started meanwhile still gets this turn's "after", just
+          // no highlight, unless that turn has already started on tools: the preview may show
+          // its changes.
+          if (chat.activeTurnUsedTools()) {
+            void chat.setComparison(turn.id, {})
+            return
+          }
+          void this.captureAfter(chat, turn.id, shown ?? null, before).then(() => {
+            if (shown && generation === this.rehighlightGeneration)
+              void this.highlightSelector(selector)
           })
         }, REHIGHLIGHT_DELAY_MS)
       }
@@ -5937,29 +5953,95 @@ export class ProjectTab implements ChatPanelOwner {
   }
 
   /**
-   * Shows the changed element in the turn, next to how it looked when it was picked: framed
-   * like the pick's crop, so the two line up (see `matchingArea`). An area is the same part
-   * of the page again, or of the phone's screen. On a phone, anything else is its whole screen.
+   * A finished turn's "after" pictures, for its comparison with how the preview looked
+   * before (`ChatController.setComparison`): the changed element, and the part of the page
+   * that was in view as the turn started.
    */
-  private async captureAfter(chat: ChatController, turnId: string, shown: Picked) {
+  private async captureAfter(
+    chat: ChatController,
+    turnId: string,
+    shown: Picked | null,
+    before: ReturnType<ChatController['comparisonBefore']>,
+  ) {
+    const element = shown && before?.element ? await this.elementAfter(chat, shown) : null
+    const page = before?.page ? await this.pageAfter(chat, before.page) : null
+    if (chat !== this.resources.chat) return
+    await chat.setComparison(turnId, { element, page })
+  }
+
+  /**
+   * The changed element, framed like the pick's crop so the two line up (see
+   * `matchingArea`). An area is the same part of the page again, or of the phone's screen. On
+   * a phone, anything else is its whole screen.
+   */
+  private async elementAfter(chat: ChatController, shown: Picked): Promise<ElementAfter | null> {
     const tools = this.resources.previewTools
-    if (!tools || chat !== this.resources.chat) return
-    if (this.showsPhone) return this.captureAfterOnPhone(chat, turnId, shown)
+    if (!tools || chat !== this.resources.chat) return null
+    if (this.showsPhone) return this.elementAfterOnPhone(chat, shown)
     // An area of the phone's screen is nowhere on the page.
-    if (!this.state.preview.visible || shown.phone) return
+    if (!this.state.preview.visible || shown.phone) return null
     const crop = shown.crop ?? null
     const options = isRegion(shown)
       ? { area: crop?.area }
       : { selector: shown.selector, matching: crop ?? undefined }
     const shot = await tools.screenshot(options).catch(() => null)
-    if (chat !== this.resources.chat) return
-    const frame = shot && crop ? previewFrame(crop.area, shot.area) : null
-    chat.setPreviewAfter(turnId, thumbnail(shot), frame)
+    if (!shot || chat !== this.resources.chat) return null
+    const image = nativeImage.createFromBuffer(Buffer.from(shot.data, 'base64'))
+    if (image.isEmpty()) return null
+    return { image, frame: crop ? previewFrame(crop.area, shot.area) : null }
   }
 
-  private async captureAfterOnPhone(chat: ChatController, turnId: string, shown: Picked) {
+  /**
+   * The page after a turn, as a picture of the same part of it the "before" showed. None when
+   * it's another page or another width now: there'd be nothing to line up.
+   */
+  private async pageAfter(
+    chat: ChatController,
+    before: { area: Rect; url: string; viewportWidth: number },
+  ) {
+    const tools = this.resources.previewTools
+    if (!tools || !this.showsWebApp(tools)) return null
+    if (pageAddress(tools.url()) !== before.url) return null
+    const shot = await tools.screenshot({ area: before.area }).catch(() => null)
+    if (!shot || chat !== this.resources.chat || shot.viewportWidth !== before.viewportWidth)
+      return null
+    const image = nativeImage.createFromBuffer(Buffer.from(shot.data, 'base64'))
+    return image.isEmpty() ? null : image
+  }
+
+  /**
+   * The page in view as a turn starts, for its "before" (`ChatOptions.capturePage`). A turn
+   * just ended may not show yet: it waits for hot reload as that turn's "after" does.
+   */
+  private async pageBefore(chat: ChatController): Promise<PageBefore | null> {
+    const wait = this.turnChangedAt + REHIGHLIGHT_DELAY_MS - Date.now()
+    if (wait > 0) await sleep(wait)
+    const tools = this.resources.previewTools
+    if (!tools || chat !== this.resources.chat || !this.showsWebApp(tools)) return null
+    const url = pageAddress(tools.url())
+    const shot = await tools.screenshot({}).catch(() => null)
+    if (!shot || !url || chat !== this.resources.chat) return null
+    const image = nativeImage.createFromBuffer(Buffer.from(shot.data, 'base64'))
+    if (image.isEmpty()) return null
+    return { image, area: shot.area, url, viewportWidth: shot.viewportWidth }
+  }
+
+  /** The preview shows the user's app as a web page: not a phone, a canvas, or hidden. */
+  private showsWebApp(tools: PreviewTools) {
+    return (
+      tools.kind === 'app' &&
+      !this.resources.board &&
+      !this.showsPhone &&
+      this.state.preview.visible
+    )
+  }
+
+  private async elementAfterOnPhone(
+    chat: ChatController,
+    shown: Picked,
+  ): Promise<ElementAfter | null> {
     const { device } = this.resources
-    if (!device || !this.phoneShown || device.state.status !== 'running') return
+    if (!device || !this.phoneShown || device.state.status !== 'running') return null
     const { screen, scale } = device.state
     const png = await device.screenshot().catch(() => null)
     if (
@@ -5967,7 +6049,7 @@ export class ProjectTab implements ChatPanelOwner {
       nativeImage.createFromBuffer(Buffer.from(png)).isEmpty() ||
       chat !== this.resources.chat
     )
-      return
+      return null
     const whole = deviceRect(0, 0, screen.width, screen.height)
     const inPoints = pointsFromDevice(whole, scale)
     // The same area, unless it's another phone since.
@@ -5979,7 +6061,9 @@ export class ProjectTab implements ChatPanelOwner {
       same && shown.crop
         ? onScreenRect(deviceRectFromPoints(viewRectFrom(shown.crop.area), scale), screen)
         : whole
-    chat.setPreviewAfter(turnId, thumbnail(cropScreen(png, area, screen)), null)
+    const { data } = cropScreen(png, area, screen)
+    const image = nativeImage.createFromBuffer(Buffer.from(data, 'base64'))
+    return image.isEmpty() ? null : { image, frame: null }
   }
 
   /**

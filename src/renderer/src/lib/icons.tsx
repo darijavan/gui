@@ -99,6 +99,8 @@ export const ChevronDown = icon(SYMBOLS.ChevronDown, Lucide.ChevronDown)
 export const ChevronLeft = icon(SYMBOLS.ChevronLeft, Lucide.ChevronLeft)
 export const ChevronRight = icon(SYMBOLS.ChevronRight, Lucide.ChevronRight)
 export const ChevronUp = icon(SYMBOLS.ChevronUp, Lucide.ChevronUp)
+// A comparison's split handle: no system symbol reads as "drag sideways" at this size.
+export const ChevronsLeftRight: IconComponent = Lucide.ChevronsLeftRight
 export const Circle = icon(SYMBOLS.Circle, Lucide.Circle)
 export const CircleDot = icon(SYMBOLS.CircleDot, Lucide.CircleDot)
 export const CircleSlash = icon(SYMBOLS.CircleSlash, Lucide.CircleSlash)

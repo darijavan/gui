@@ -27,7 +27,10 @@ export type HistoryReadResult =
       | { action: 'load'; chat: SavedChat }
       | { action: 'recent'; recent: LastMessage | null }
       | { action: 'summary'; summary: ChatSummary | null }
-      | { action: 'references'; references: { checkpoints: string[]; recordings: string[] } }
+      | {
+          action: 'references'
+          references: { checkpoints: string[]; recordings: string[]; shots: string[] }
+        }
     ))
 
 export type HistoryWorkerRequest =

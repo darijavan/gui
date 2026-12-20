@@ -172,6 +172,8 @@ async function setAside(file: string, error: unknown, source?: HistoryStamp) {
 export interface ChatReferences {
   checkpoints: Set<string>
   recordings: Set<string>
+  /** Turn pictures' ids (turn-shots.ts) */
+  shots: Set<string>
 }
 
 /**
@@ -183,13 +185,14 @@ export async function chatReferences(root: string): Promise<ChatReferences | nul
   const name = historyName(real)
   const own = new RegExp(`^${name}(-\\d+)?\\.json$`)
   const recovery = new RegExp(`^${name}(-\\d+)?\\.corrupt-\\d+\\.json$`)
-  const found: ChatReferences = { checkpoints: new Set(), recordings: new Set() }
+  const found: ChatReferences = { checkpoints: new Set(), recordings: new Set(), shots: new Set() }
   const add = async (file: string) => {
     const result = await readHistory({ action: 'references', file })
     if (result.status === 'missing') return true
     if (result.status !== 'ok' || result.action !== 'references') return false
     for (const sha of result.references.checkpoints) found.checkpoints.add(sha)
     for (const id of result.references.recordings) found.recordings.add(id)
+    for (const id of result.references.shots) found.shots.add(id)
     return true
   }
   const names = await referenceFiles(dir())

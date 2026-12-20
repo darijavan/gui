@@ -1,4 +1,4 @@
-import { nativeImage } from 'electron'
+import { type NativeImage, nativeImage } from 'electron'
 
 const MAX_WIDTH = 320
 const MAX_HEIGHT = 240
@@ -32,8 +32,8 @@ export function thumbnail(image: string | { data: string; mimeType: string } | n
  * The color just inside an image's top-left corner (past JPEG fringing): for a crop with a
  * margin, the page around the element. As CSS, or null when the image can't be read.
  */
-export function cornerColor(dataUrl: string) {
-  const image = nativeImage.createFromDataURL(dataUrl)
+export function cornerColor(from: string | NativeImage) {
+  const image = typeof from === 'string' ? nativeImage.createFromDataURL(from) : from
   if (image.isEmpty()) return null
   const { width, height } = image.getSize()
   const x = Math.min(2, width - 1)

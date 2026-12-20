@@ -1,4 +1,4 @@
-import { writeFileSync } from 'node:fs'
+import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { FRAME_LABEL_HEIGHT, FRAME_MARGIN } from '../src/shared/layout'
 import {
@@ -99,6 +99,8 @@ async function previewImage({ BrowserWindow, WebContentsView }: ElectronModule) 
  */
 async function pixel({ url, at, width }: { url: string; at: Point; width?: number }) {
   const image = new Image()
+  // A turn's pictures come from Gui's own gui-shot: protocol, which allows any origin.
+  image.crossOrigin = 'anonymous'
   image.src = url
   await image.decode()
   const canvas = document.createElement('canvas')
@@ -516,7 +518,8 @@ test('picking in a scaled frame finds, highlights and frames the right element',
 
 // A stand-in ACP agent (a small Node script run by Electron) with Gui's preview tools: it
 // echoes the prompt it gets, calls preview_screenshot through Gui's MCP server, or edits a
-// file, so this runs without an agent login or usage.
+// file (EDIT colors the counter, PAINT the whole page), so this runs without an agent login
+// or usage.
 
 const AGENT: AgentId = `${CUSTOM_AGENT_PREFIX}Viewports`
 
@@ -552,6 +555,9 @@ const prompt = async ({ sessionId, prompt }) => {
   } else if (text.includes('EDIT')) {
     appendFileSync(join(cwd, 'src', 'index.css'), '\n.counter { color: #b91c1c; }\n')
     say(sessionId, 'Edited.')
+  } else if (text.includes('PAINT')) {
+    appendFileSync(join(cwd, 'src', 'index.css'), '\nhtml, body { background: rgb(37, 99, 235) !important; }\n')
+    say(sessionId, 'Painted.')
   } else {
     say(sessionId, text)
   }
@@ -672,7 +678,7 @@ test("the agent is told the viewport, and its screenshots are the device's size"
   const edit = await ask(session, 'EDIT the button color')
   const preview = await waitFor(async () => {
     const turn = (await session.chatSnapshot()).turns[edit.turn.index]
-    return turn?.preview?.after ? turn.preview : null
+    return turn?.comparison?.element ?? null
   }, "the edited element's after image")
   expect(preview.frame ?? null).toBeNull()
   const before = await session.chrome.evaluate(pixel, {
@@ -685,4 +691,77 @@ test("the agent is told the viewport, and its screenshots are the device's size"
   })
   expect(Math.abs(before.width / before.height - after.width / after.height)).toBeLessThan(0.05)
   await session.shot('edited-scaled')
+})
+
+test('a turn that changed files compares the page in view before and after it', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite' })
+  await useStandIn(session)
+  await session.waitForPreview()
+
+  // Nothing picked: the turn compares the page as it was in view.
+  const paint = await ask(session, 'PAINT the page')
+  const page = await waitFor(
+    async () => (await session.chatSnapshot()).turns[paint.turn.index]?.comparison ?? null,
+    "the page's before and after pictures",
+  )
+  expect(page.element).toBeUndefined()
+  if (!page.page) throw new Error('No page comparison')
+  expect(page.page.before).toMatch(/^gui-shot:\/\//)
+  // The same part of the page at the same size, so the slider lays one over the other; only
+  // the after is painted.
+  const corner = { x: 2, y: 2 }
+  const before = await session.chrome.evaluate(pixel, { url: page.page.before, at: corner })
+  const after = await session.chrome.evaluate(pixel, { url: page.page.after, at: corner })
+  expect([after.width, after.height]).toEqual([before.width, before.height])
+  expect([after.width, after.height]).toEqual([page.page.width, page.page.height])
+  const blue = [37, 99, 235]
+  for (const [i, channel] of after.color.entries()) {
+    expect(Math.abs(channel - (blue[i] ?? 0))).toBeLessThan(16)
+  }
+  expect(Math.abs((before.color[2] ?? 0) - (blue[2] ?? 0))).toBeGreaterThan(16)
+
+  // The chat shows one slider, without a switch: there's no element to show.
+  const slider = session.chat.getByRole('slider', { name: 'Page before and after' })
+  await expect(slider).toBeVisible()
+  await expect(session.chat.getByRole('group', { name: 'Compare' })).toHaveCount(0)
+  await expect(slider).toHaveAttribute('aria-valuenow', '50')
+  await slider.focus()
+  await slider.press('ArrowLeft')
+  await expect(slider).toHaveAttribute('aria-valuenow', '45')
+  await session.shot('page-comparison')
+  await slider.press('End')
+  await expect(slider).toHaveAttribute('aria-valuenow', '100')
+
+  // With a pick, the turn compares the element too, and opens on it; Page switches.
+  await session.pickElement('button.counter')
+  const edit = await ask(session, 'EDIT the counter')
+  await waitFor(async () => {
+    const turn = (await session.chatSnapshot()).turns[edit.turn.index]
+    return turn?.comparison?.element && turn.comparison.page ? turn : null
+  }, 'the element and page pictures')
+  // Out of Design mode, the chat shows the conversation rather than its bubble.
+  await session.chrome.evaluate(() => window.gui.stopSelecting())
+  await session.chat.evaluate(() => window.gui.expandChat())
+  const views = session.chat.getByRole('group', { name: 'Compare' })
+  await expect(views.getByRole('button', { name: 'Element' })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  )
+  await expect(session.chat.getByRole('slider', { name: 'Element before and after' })).toBeVisible()
+  await session.shot('element-comparison')
+  await views.getByRole('button', { name: 'Page' }).click()
+  await expect(views.getByRole('button', { name: 'Page' })).toHaveAttribute('aria-pressed', 'true')
+  await expect(session.chat.getByRole('slider', { name: 'Page before and after' })).toHaveCount(2)
+
+  // The pictures' addresses are saved with the chat, so it shows them when it's opened again.
+  const chats = join(session.fixture.userData, 'chats')
+  await waitFor(
+    () =>
+      readdirSync(chats)
+        .filter((name) => name.endsWith('.json'))
+        .some((name) => readFileSync(join(chats, name), 'utf8').includes(page.page?.after ?? '-')),
+    'the comparison saved with the chat',
+  )
 })

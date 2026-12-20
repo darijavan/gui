@@ -1492,6 +1492,37 @@ export interface PreviewFrame {
   before: Rect
 }
 
+/**
+ * A turn's before and after pictures. Each is a `gui-shot://` address of a JPEG Gui keeps
+ * (shared/turn-shots.ts), which may be gone once old pictures are cleared: the chat then
+ * leaves the view out.
+ */
+export interface TurnComparison {
+  /** The picked element, framed the same way both times */
+  element?: ElementComparison
+  /** The part of the page in view as the turn started, and that same part after it */
+  page?: PageComparison
+}
+
+export interface ElementComparison {
+  before: string
+  after: string
+  /** The after picture's size, to reserve its space before it loads */
+  size?: { width: number; height: number }
+  /** Where the before picture sits inside the after's larger area, when the element grew */
+  frame?: PreviewFrame | null
+  /** The page's color around the element, behind the pictures where they leave their frames */
+  fill?: string | null
+}
+
+export interface PageComparison {
+  before: string
+  after: string
+  /** Both pictures' size (the after is scaled to the before's) */
+  width: number
+  height: number
+}
+
 export interface Turn {
   id: string
   index: number
@@ -1504,17 +1535,10 @@ export interface Turn {
   /** Technical detail behind `error`, shown on request */
   errorDetail?: string | null
   /**
-   * Small JPEG data URLs of the picked element before the turn and after hot reload.
-   * Kept in memory only (not in saved history); either may be missing.
+   * How the preview looked before the turn and after hot reload, for a turn that changed
+   * files: the picked element, the page in view, or both. Saved with the chat.
    */
-  preview?: {
-    before: string | null
-    after: string | null
-    size?: { width: number; height: number }
-    frame?: PreviewFrame | null
-    /** The page's color around the element, behind the images where they leave their frames */
-    fill?: string | null
-  } | null
+  comparison?: TurnComparison | null
   startedAt: number
   endedAt: number | null
   changes: FileChange[] | null

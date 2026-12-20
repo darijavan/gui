@@ -517,6 +517,11 @@ protocol.registerSchemesAsPrivileged([
     scheme: 'gui-thumb',
     privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true },
   },
+  // A chat turn's before and after pictures (main/turn-shots.ts).
+  {
+    scheme: 'gui-shot',
+    privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true },
+  },
 ])
 
 /**

@@ -8,6 +8,7 @@ import {
   MAX_THUMBNAIL,
 } from '../shared/bounded'
 import { parseCommands } from '../shared/commands'
+import { comparisonShotIds, settleComparison } from '../shared/turn-shots'
 import {
   type AgentCommand,
   currentAgentId,
@@ -65,6 +66,7 @@ export function historyReferences(value: unknown) {
   if (saved?.version !== 1 || !Array.isArray(saved.turns)) throw new Error('unknown format')
   const checkpoints = new Set<string>()
   const recordings = new Set<string>()
+  const shots = new Set<string>()
   for (const point of Object.values(saved.checkpoints ?? {})) {
     if (typeof point?.before === 'string') checkpoints.add(point.before)
     if (typeof point?.after === 'string') checkpoints.add(point.after)
@@ -79,7 +81,10 @@ export function historyReferences(value: unknown) {
       if (typeof clip?.id === 'string') recordings.add(clip.id)
     }
   }
-  return { checkpoints: [...checkpoints], recordings: [...recordings] }
+  for (const turn of saved.turns) {
+    for (const id of comparisonShotIds(turn?.comparison)) shots.add(id)
+  }
+  return { checkpoints: [...checkpoints], recordings: [...recordings], shots: [...shots] }
 }
 
 /** Nothing was running when the app quit, so open permission prompts can't be answered. */
@@ -88,13 +93,13 @@ function settleTurn(turn: Turn, before: string | null): Turn {
   const attachments = settleAttachments(turn.attachments)
   const context = settleContext(turn.context)
   const recordings = settleRecordings(turn.recordings)
-  if (turn.status !== 'running') return { ...turn, items, attachments, context, recordings }
+  // Older chats were saved before pictures were kept (and never with `preview`'s images).
+  const { preview: _preview, ...rest } = turn as Turn & { preview?: unknown }
+  const comparison = settleComparison(turn.comparison)
+  const settled = { ...rest, items, attachments, context, recordings, comparison }
+  if (turn.status !== 'running') return settled
   return {
-    ...turn,
-    items,
-    attachments,
-    context,
-    recordings,
+    ...settled,
     status: 'cancelled',
     endedAt: turn.startedAt,
     interrupted: true,

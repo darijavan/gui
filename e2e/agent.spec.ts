@@ -90,10 +90,11 @@ test.describe('agent turn', () => {
     expect(gitStatus(root)).not.toBe('')
     // The edit has to show up in the running preview, not just on disk.
     await waitFor(isRed, 'the button to turn red in the preview', { timeout: 45_000 })
-    // The turn shows how the picked element looked before the change and after it reloaded.
+    // The turn shows how the picked element, and the page, looked before the change and
+    // after it reloaded.
     const shown = async () => {
-      const preview = (await session.chatSnapshot()).turns[0]?.preview
-      return preview?.before && preview.after ? preview : null
+      const comparison = (await session.chatSnapshot()).turns[0]?.comparison
+      return comparison?.element && comparison.page ? comparison : null
     }
     await waitFor(shown, 'before/after images of the change', { timeout: 20_000 })
     await session.shot('edited')
