@@ -1,9 +1,9 @@
 import type { BrowserWindow } from 'electron'
-import type { RecentBoard, RecentProject, Rect, WindowState } from '../shared/types'
+import type { RecentBoard, RecentProject, Rect, WindowSheet, WindowState } from '../shared/types'
 
 export type TabState = Omit<
   WindowState,
-  'tabs' | 'activeTab' | 'focusMode' | 'shortcutsOpen' | 'trafficLights' | 'drawerHeight'
+  'tabs' | 'activeTab' | 'focusMode' | 'sheet' | 'trafficLights' | 'drawerHeight'
 >
 
 /** The window a tab is in (window.ts), as the tab sees it. */
@@ -16,10 +16,12 @@ export interface TabHost {
   /** Focus mode: the preview alone, without the chat (WindowState.focusMode). */
   readonly focusMode: boolean
   /**
-   * The chrome's shortcuts sheet is over the window, open or still fading out, where the tab's
+   * A sheet of the chrome's is over the window, open or still fading out, where the tab's
    * views would hide it.
    */
   readonly sheetShown: boolean
+  /** Shows a sheet over the window, or with null closes it (`WindowState.sheet`). */
+  setSheet(sheet: WindowSheet | null): void
   setFocusMode(on: boolean): void
   /** Shows the tab with this id, as clicking it in the strip does. */
   selectTab(id: string): void

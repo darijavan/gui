@@ -30,7 +30,7 @@ function Sheet({ open }: { open: boolean }) {
   return (
     <Dialog
       open={open}
-      onClose={() => gui.setShortcutsOpen(false)}
+      onClose={() => gui.setSheet(null)}
       heading="Keyboard shortcuts"
       // Only read: the sheet itself has the keyboard, so the arrow keys scroll it, rather than
       // its close button showing a focus ring from the start.

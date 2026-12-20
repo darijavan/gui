@@ -507,7 +507,7 @@ test('every shortcut in the registry is in the app menu, and ⌘/ lists them all
   // Esc closes it, and the preview and chat come back.
   await session.chrome.keyboard.press('Escape')
   await expect(sheet).toHaveCount(0)
-  expect((await session.state()).shortcutsOpen).toBe(false)
+  expect((await session.state()).sheet).toBeNull()
   await waitFor(async () => {
     const layout = await session.app.evaluate(views)
     return layout?.preview.visible && layout.chat?.visible

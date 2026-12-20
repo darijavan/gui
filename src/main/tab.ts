@@ -2662,6 +2662,11 @@ export class ProjectTab implements ChatPanelOwner {
     if (this.state.setup?.consent?.id !== this.consent.id) {
       this.patchSetup({ consent: { ...consent, id: this.consent.id } })
     }
+    // A restart stopped the app to ask (Use detected, changed scripts): its page, still on
+    // screen, would pass for live and cover the card. It goes as Stop's does, leaving a picture.
+    if (this.appPageShown() && this.state.devServer.status === 'idle') {
+      void this.stillPreview(async () => undefined)
+    }
     return false
   }
 
@@ -5637,9 +5642,15 @@ export class ProjectTab implements ChatPanelOwner {
     return this.restartForAgent()
   }
 
+  /** A project of this computer's is open, whose start command the user can set. */
+  get canChangeStartCommand() {
+    return this.state.project !== null && !this.state.remote && !this.state.board
+  }
+
   /**
-   * The user's own start command, from the canvas (null: back to what Gui detects). They
-   * wrote it, so it's trusted. Throws what's wrong with it, to show under the field.
+   * The user's own start command, from the canvas or the dev server menu's sheet (null: back
+   * to what Gui detects). They wrote it, so it's trusted. Throws what's wrong with it, to show
+   * under the field.
    */
   async setStartCommand(input: StartCommandInput | null) {
     if (this.state.remote) return
@@ -6567,6 +6578,11 @@ export class ProjectTab implements ChatPanelOwner {
             click: () => this.startDevServer(),
           },
       { label: 'Stop Dev Server', enabled: running, click: () => this.stopDevServer() },
+      {
+        label: this.state.project?.devCommand ? 'Change Start Command…' : 'Set Start Command…',
+        enabled: this.canChangeStartCommand,
+        click: () => this.host.setSheet('startCommand'),
+      },
       { type: 'separator' },
       {
         label: showingLogs ? 'Hide Logs' : 'Show Logs',

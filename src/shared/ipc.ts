@@ -57,6 +57,7 @@ import type {
   VariationAction,
   Viewport,
   WhileWorking,
+  WindowSheet,
   WindowState,
 } from './types'
 import type { PickVoice, VoiceAction, VoiceCapture, VoiceCaptureFailure } from './voice'
@@ -202,7 +203,7 @@ export const Send = {
   /** One of the page's animation frames, while main asks for them (main/panel-flight.ts) */
   displayFrame: 'motion:frame',
   setFocusMode: 'layout:focus-mode',
-  setShortcutsOpen: 'layout:shortcuts',
+  setSheet: 'layout:sheet',
   toggleChat: 'chat:toggle',
   setDrawerOpen: 'drawer:open',
   toggleTerminal: 'drawer:toggle-terminal',
@@ -755,8 +756,8 @@ export interface GuiApi {
   onSidebarSlide(cb: (slide: SidebarSlide) => void): Unsubscribe
   /** Focus mode on or off (see `WindowState.focusMode`) */
   setFocusMode(on: boolean): void
-  /** Shows or closes the Keyboard Shortcuts sheet (`WindowState.shortcutsOpen`) */
-  setShortcutsOpen(open: boolean): void
+  /** Shows a sheet over the window, or with null closes it (`WindowState.sheet`) */
+  setSheet(sheet: WindowSheet | null): void
   /** Shows or hides the chat panel, as the toolbar's button does */
   toggleChat(): void
 

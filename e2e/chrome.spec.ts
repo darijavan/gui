@@ -276,7 +276,13 @@ test('logs open in the drawer from the status menu and ⌘J; a crash dims the pa
   const offered = await session.app.evaluate(
     () => (globalThis as unknown as MenuStore).guiMenuItems,
   )
-  expect(offered).toEqual(['Restart Dev Server', 'Stop Dev Server', 'Show Logs', 'Open in Browser'])
+  expect(offered).toEqual([
+    'Restart Dev Server',
+    'Stop Dev Server',
+    'Change Start Command…',
+    'Show Logs',
+    'Open in Browser',
+  ])
   await session.shot('logs')
   await session.chrome.getByRole('button', { name: 'Hide terminal', exact: true }).click()
   await waitFor(async () => !(await drawerOpen(session)), 'the drawer to close')

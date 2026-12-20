@@ -57,6 +57,7 @@ import { useMorphDrawsFrame } from './layout-morph'
 import { Rulers } from './rulers'
 import { appUp, crashed, stoppedOutside } from './server-status'
 import { SignIn } from './sign-in'
+import { StartCommandForm } from './start-command-sheet'
 import { focusAddressBar } from './toolbar'
 
 /**
@@ -100,7 +101,7 @@ export function Canvas({ state }: { state: WindowState }) {
   if (state.board)
     return (
       <main ref={ref} className="relative min-h-0 flex-1 bg-canvas">
-        {preview.frame && preview.visible && !state.shortcutsOpen && !morphing && (
+        {preview.frame && preview.visible && !state.sheet && !morphing && (
           <ViewportEdge
             frame={preview.frame}
             agentActive={preview.agent !== null}
@@ -129,7 +130,7 @@ export function Canvas({ state }: { state: WindowState }) {
   return (
     <main ref={ref} className="relative min-h-0 flex-1 bg-canvas">
       {/* Main hides the preview under the shortcuts sheet, and so its frame goes too. */}
-      {preview.frame && preview.visible && !state.shortcutsOpen && !morphing && (
+      {preview.frame && preview.visible && !state.sheet && !morphing && (
         <ViewportEdge
           frame={preview.frame}
           agentActive={preview.agent !== null}
@@ -729,103 +730,6 @@ function SetupRows({ env, start }: { env: EnvSetup | null; start: ProjectInfo | 
         />
       )}
     </List>
-  )
-}
-
-const START_FIELDS = { command: 'start-command', dir: 'start-dir', url: 'start-url' }
-
-/**
- * How Gui starts the app, when what it found isn't right: a command (any, not only a
- * package.json script), the folder it runs in, and the address for a server that doesn't
- * print one. Saving starts the app with it, and Gui uses it whenever the project opens.
- */
-function StartCommandForm({ project, onDone }: { project: ProjectInfo; onDone: () => void }) {
-  const [command, setCommand] = useState(project.devCommand ?? '')
-  const [dir, setDir] = useState(project.appDir ?? '')
-  const [url, setUrl] = useState(project.custom?.url ?? '')
-  const save = useAction()
-  const apply = (start: Parameters<typeof gui.setStartCommand>[0]) =>
-    save.run(async () => {
-      await gui.setStartCommand(start)
-      onDone()
-    })
-  const field = {
-    mono: true,
-    spellCheck: false,
-    autoCapitalize: 'off',
-    autoCorrect: 'off',
-    readOnly: save.pending,
-  } as const
-  return (
-    <form
-      className="flex flex-col gap-3"
-      onSubmit={(event) => {
-        event.preventDefault()
-        if (command.trim() && !save.pending) void apply({ command, dir, url })
-      }}
-      onKeyDown={(event) => {
-        if (event.key === 'Escape' && !save.pending) onDone()
-      }}
-    >
-      <Field
-        label="Dev server command"
-        htmlFor={START_FIELDS.command}
-        hint="Runs in your shell, like a script in package.json."
-      >
-        <Input
-          {...field}
-          id={START_FIELDS.command}
-          autoFocus
-          placeholder="npm run dev"
-          value={command}
-          onChange={(event) => setCommand(event.target.value)}
-        />
-      </Field>
-      <Field
-        label="Folder"
-        htmlFor={START_FIELDS.dir}
-        hint="In the project. Empty for its root."
-        error={save.error?.includes("isn't a folder") ? save.error : undefined}
-      >
-        <Input
-          {...field}
-          id={START_FIELDS.dir}
-          placeholder="apps/web"
-          value={dir}
-          onChange={(event) => setDir(event.target.value)}
-        />
-      </Field>
-      <Field
-        label="Address"
-        htmlFor={START_FIELDS.url}
-        hint="Only if your app doesn’t print its address."
-        error={save.error?.includes('address must') ? save.error : undefined}
-      >
-        <Input
-          {...field}
-          id={START_FIELDS.url}
-          placeholder="http://localhost:3000"
-          value={url}
-          onChange={(event) => setUrl(event.target.value)}
-        />
-      </Field>
-      {save.error && !/isn't a folder|address must/.test(save.error) && (
-        <InlineError>{save.error}</InlineError>
-      )}
-      <div className="flex flex-wrap gap-2">
-        <Button type="submit" variant="primary" loading={save.pending} disabled={!command.trim()}>
-          Save and start
-        </Button>
-        <Button variant="ghost" disabled={save.pending} onClick={onDone}>
-          Cancel
-        </Button>
-        {project.custom && (
-          <Button variant="ghost" disabled={save.pending} onClick={() => void apply(null)}>
-            Use detected
-          </Button>
-        )}
-      </div>
-    </form>
   )
 }
 

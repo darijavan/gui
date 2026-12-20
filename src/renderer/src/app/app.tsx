@@ -12,6 +12,7 @@ import { Drawer } from './drawer'
 import { PreviewFind } from './find-bar'
 import { sidebarsRoom, useLayoutMorphs, useLayoutSlide, useSidebarSlides } from './layout-morph'
 import { ShortcutsSheet } from './shortcuts-sheet'
+import { StartCommandSheet } from './start-command-sheet'
 import { TabStrip } from './tab-strip'
 import { focusAddressBar, PreviewAgentPill, Toolbar } from './toolbar'
 import { captureVoice } from './voice-capture'
@@ -20,7 +21,7 @@ export function App() {
   useWindowTooltips()
   const state = useWindowState()
   const focusMode = state?.focusMode ?? false
-  const sheet = state?.shortcutsOpen ?? false
+  const sheet = state?.sheet ?? null
   const bars = useRef<HTMLDivElement>(null)
   const morphs = useRef<HTMLDivElement>(null)
   const room = state ? sidebarsRoom(state) : { left: 0, right: 0 }
@@ -130,7 +131,8 @@ export function App() {
             <Canvas state={state} />
             <Drawer state={state} />
           </Fragment>
-          <ShortcutsSheet open={sheet} />
+          <ShortcutsSheet open={sheet === 'shortcuts'} />
+          <StartCommandSheet open={sheet === 'startCommand'} project={state.project} />
           {/* The bars run under the chat sidebar to slide with it, and they drag the window.
               macOS takes this page's drag areas as the window's, over the sidebar's own view,
               so its buttons would drag instead of click. This keeps that strip out of them.

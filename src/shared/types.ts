@@ -689,6 +689,9 @@ export type OpenRequestPrompt =
   | { id: string; kind: 'folder'; folder: string }
   | { id: string; kind: 'url'; origin: string; url: string; title?: string }
 
+/** A sheet over the window (`WindowState.sheet`) */
+export type WindowSheet = 'shortcuts' | 'startCommand'
+
 export interface WindowState {
   project: ProjectInfo | null
   /** Set when this tab previews a remote dev server via `gui_open_url`; null otherwise */
@@ -747,8 +750,11 @@ export interface WindowState {
    * tab strip, chat and drawer keep their state, and show again as they were when it ends.
    */
   focusMode: boolean
-  /** Help → Keyboard Shortcuts is open over the window */
-  shortcutsOpen: boolean
+  /**
+   * The sheet open over the window: Help → Keyboard Shortcuts, or the dev server menu's
+   * Change Start Command
+   */
+  sheet: WindowSheet | null
   /** The window's traffic lights show: macOS, and not in full screen */
   trafficLights: boolean
   /** The drawer's terminal area as tall as the user left it (prefs); the window clamps it to fit */

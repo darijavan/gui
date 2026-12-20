@@ -1635,8 +1635,8 @@ function registerIpc() {
   onWindow(Send.setCanvasRect, (win, rect) => isRect(rect) && win.setCanvasRect(rect))
   onWindow(Send.setDrawerHeight, (win, height) => isNumber(height) && win.setDrawerHeight(height))
   onWindow(Send.setFocusMode, (win, on) => typeof on === 'boolean' && win.setFocusMode(on))
-  onWindow(Send.setShortcutsOpen, (win, open) => {
-    if (typeof open === 'boolean') win.setShortcutsOpen(open)
+  onWindow(Send.setSheet, (win, sheet) => {
+    if (sheet === null || sheet === 'shortcuts' || sheet === 'startCommand') win.setSheet(sheet)
   })
   on(Send.toggleChat, (tab) => tab.toggleChat())
   onWindow(Send.toggleSourceControl, (win) => win.activeTab.toggleSourceControl())
@@ -2496,7 +2496,7 @@ function buildMenu() {
       role: 'help',
       submenu: [
         ...item('keyboardShortcuts', {
-          click: withTabs((w) => w.setShortcutsOpen(!w.shortcutsOpen)),
+          click: withTabs((w) => w.setSheet(w.openSheet === 'shortcuts' ? null : 'shortcuts')),
         }),
         { type: 'separator' },
         { label: 'Contact Support', click: () => void openExternal(supportMail()) },

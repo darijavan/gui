@@ -13,7 +13,14 @@ import {
 } from '../shared/layout'
 import { IS_MAC } from '../shared/platform'
 import { type Place, placeIndex } from '../shared/shortcuts'
-import type { RecentBoard, RecentProject, Rect, TabInfo, WindowState } from '../shared/types'
+import type {
+  RecentBoard,
+  RecentProject,
+  Rect,
+  TabInfo,
+  WindowSheet,
+  WindowState,
+} from '../shared/types'
 import { type ClosedTab, ClosedTabs, reopenIndex } from './closed-tabs'
 import { windowChrome } from './os'
 import { getPrefs, setPrefs } from './prefs'
@@ -35,7 +42,7 @@ const windows = new Set<ProjectWindow>()
 let lastFocused: ProjectWindow | null = null
 
 /**
- * How long the shortcuts sheet takes to fade out (lib/dialog.tsx closes in --motion-pop, with
+ * How long a sheet takes to fade out (lib/dialog.tsx closes in --motion-pop, with
  * or without reduced motion, in styles.css). The tab's views wait it out.
  */
 const SHEET_EXIT_MS = 160
@@ -104,8 +111,8 @@ export class ProjectWindow implements TabHost {
   private lights: { x: number; y: number } = TRAFFIC_LIGHTS
   /** Focus mode (WindowState.focusMode). */
   private focus = false
-  /** The Keyboard Shortcuts sheet is open (WindowState.shortcutsOpen). */
-  private sheet = false
+  /** The sheet open over the window (WindowState.sheet). */
+  private sheet: WindowSheet | null = null
   /** The sheet has closed and is still fading out, with the tab's views kept hidden till then. */
   private sheetLeaving: NodeJS.Timeout | null = null
   /** Tabs closed in this window, for File → Reopen Closed Tab */
@@ -206,12 +213,12 @@ export class ProjectWindow implements TabHost {
     return this.focus
   }
 
-  get shortcutsOpen() {
+  get openSheet() {
     return this.sheet
   }
 
   get sheetShown() {
-    return this.sheet || this.sheetLeaving !== null
+    return this.sheet !== null || this.sheetLeaving !== null
   }
 
   isActive(tab: ProjectTab) {
@@ -225,7 +232,7 @@ export class ProjectWindow implements TabHost {
       tabs: this.tabInfos(),
       activeTab: this.active.id,
       focusMode: this.focus,
-      shortcutsOpen: this.sheet,
+      sheet: this.sheet,
       trafficLights: IS_MAC && !this.win.isFullScreen(),
       drawerHeight: getPrefs().drawerHeight,
     }
@@ -269,15 +276,20 @@ export class ProjectWindow implements TabHost {
   }
 
   /**
-   * ⌘/: the chrome's Keyboard Shortcuts sheet, over the window. The preview and the chat are
-   * views on top of the chrome, so they're hidden while it's open; it has the keyboard.
+   * A sheet of the chrome's over the window: ⌘/'s Keyboard Shortcuts, or the start command
+   * the dev server menu changes. The preview and the chat are views on top of the chrome, so
+   * they're hidden while one is open; it has the keyboard. Null closes it.
    */
-  setShortcutsOpen(open: boolean) {
-    if (open === this.sheet) return
+  setSheet(sheet: WindowSheet | null) {
+    if (sheet === this.sheet) return
+    // The start command is the active project's: one opened elsewhere has nothing to change.
+    if (sheet === 'startCommand' && !this.active.canChangeStartCommand) return
     hideWindowTooltip(this.win)
-    this.sheet = open
+    const wasOpen = this.sheet !== null
+    this.sheet = sheet
     this.sendState()
-    if (open) {
+    if (sheet) {
+      if (wasOpen) return
       // Opened again while it fades out: the views are still hidden.
       if (this.sheetLeaving) clearTimeout(this.sheetLeaving)
       this.sheetLeaving = null
@@ -409,6 +421,8 @@ export class ProjectWindow implements TabHost {
       const previous = this.active
       this.active = tab
       previous.deactivate()
+      // The start command sheet changes the project it was opened in, not the one shown now.
+      if (this.sheet === 'startCommand') this.setSheet(null)
       // Typing goes to the chrome, not to a chat panel that just left the window. (Focusing
       // web contents also raises its window, which a background switch mustn't.)
       if (this.win.isFocused()) this.win.webContents.focus()
@@ -522,6 +536,8 @@ export class ProjectWindow implements TabHost {
       this.syncTitle()
       this.syncTrafficLights()
       windowEvents.emit('changed')
+      // Its project closed (or became a canvas): nothing left for the sheet to change.
+      if (this.sheet === 'startCommand' && !tab.canChangeStartCommand) this.setSheet(null)
     }
     const strip = JSON.stringify(this.tabInfos())
     if ((stateChanged && tab === this.active) || strip !== this.sentTabs) this.sendState()

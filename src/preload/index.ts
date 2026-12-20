@@ -166,7 +166,7 @@ const api: GuiApi = {
   onMorph: (cb) => subscribe(Events.morph, cb),
   onSidebarSlide: (cb) => subscribe(Events.sidebarSlide, cb),
   setFocusMode: send(Send.setFocusMode),
-  setShortcutsOpen: send(Send.setShortcutsOpen),
+  setSheet: send(Send.setSheet),
   toggleChat: send(Send.toggleChat),
   setDrawerOpen: send(Send.setDrawerOpen),
   toggleTerminal: send(Send.toggleTerminal),
