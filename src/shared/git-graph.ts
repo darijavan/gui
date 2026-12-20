@@ -63,6 +63,13 @@ export interface GraphFile extends ScmFile {
   deleted: number | null
 }
 
+/** Where a commit is: whether HEAD has it, and the branches that do (local and remote). */
+export interface CommitContains {
+  head: boolean
+  /** Full ref names, as git sorts them */
+  refs: string[]
+}
+
 export interface CommitDetails {
   hash: string
   parents: string[]

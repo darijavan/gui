@@ -51,6 +51,7 @@ export function GraphCell({
   head,
   worktree,
   belowWorktree,
+  onDot,
 }: {
   row: GraphRow
   width: number
@@ -60,6 +61,8 @@ export function GraphCell({
   worktree: boolean
   /** The row under Uncommitted Changes: what comes in at its top is that dashed line */
   belowWorktree: boolean
+  /** The pointer came onto the dot (where it is), or left it (null) */
+  onDot?: (dot: DOMRect | null) => void
 }) {
   const color = laneColor(row.color)
   const cx = x(row.lane)
@@ -108,6 +111,18 @@ export function GraphCell({
         />
       ) : (
         <circle cx={cx} cy={MID} r={4} fill={color} />
+      )}
+      {onDot && (
+        // A target a little larger than the dot, so it's easy to rest the pointer on.
+        <circle
+          cx={cx}
+          cy={MID}
+          r={8}
+          fill="transparent"
+          className="pointer-events-auto"
+          onPointerEnter={(event) => onDot(event.currentTarget.getBoundingClientRect())}
+          onPointerLeave={() => onDot(null)}
+        />
       )}
     </svg>
   )

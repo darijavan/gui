@@ -197,6 +197,7 @@ const api: GuiApi = {
   onGraphWindow: (cb) => subscribe(Events.graphWindow, cb),
   graphLog: (query) => legacyInvoke(Invoke.graphLog, query),
   graphCommit: (hash) => legacyInvoke(Invoke.graphCommit, hash),
+  graphContains: (hash) => legacyInvoke(Invoke.graphContains, hash),
   graphDiff: (hash, path) => legacyInvoke(Invoke.graphDiff, hash, path),
   graphWorktreeDiff: (path, group) => legacyInvoke(Invoke.graphWorktreeDiff, path, group),
   graphRefresh: send(Send.graphRefresh),

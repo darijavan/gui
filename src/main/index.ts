@@ -1705,6 +1705,10 @@ function registerIpc() {
     const scm = graphFor(event)?.scm
     return scm && isCommitHash(hash) ? scm.commitDetails(hash) : null
   })
+  handleLegacy(Invoke.graphContains, async (event, hash) => {
+    const scm = graphFor(event)?.scm
+    return scm && isCommitHash(hash) ? scm.commitContains(hash) : null
+  })
   handleLegacy(Invoke.graphDiff, async (event, hash, path) => {
     const scm = graphFor(event)?.scm
     return scm && isCommitHash(hash) && isScmPath(path) ? scm.commitDiff(hash, path) : null

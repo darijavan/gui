@@ -157,6 +157,19 @@ describe.skipIf(!gitRuns)('the Git Graph’s reads', () => {
     expect(await source.graphVersion()).not.toBe(before)
     git('branch', '-D', 'moved')
   })
+
+  test('which branches have a commit, and whether HEAD does', async () => {
+    const source = scm()
+    expect(await source.commitContains(hashes.feat ?? '')).toEqual({
+      head: true,
+      refs: ['refs/heads/feat', 'refs/heads/main'],
+    })
+    git('switch', '-q', '-c', 'side', hashes.first ?? '')
+    const side = commitFile('c.txt', 'side\n', 'Side', 1_700_000_300)
+    git('switch', '-q', 'main')
+    expect(await source.commitContains(side)).toEqual({ head: false, refs: ['refs/heads/side'] })
+    git('branch', '-D', 'side')
+  })
 })
 
 // The Git Graph's actions, each on a repo of its own: main, then a feature branch off it.

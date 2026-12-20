@@ -25,6 +25,7 @@ import { useWindowTooltips } from '../lib/tooltips'
 import { Button, IconButton, Spinner, Switch } from '../lib/ui'
 import { IconThemeContext } from '../source-control/file-icon'
 import { BranchFilter } from './branch-filter'
+import { CommitCard, type DotHover } from './commit-card'
 import { Details, type FilesView } from './details'
 import { formatDate } from './format'
 import { GraphCell, graphWidth, ROW_HEIGHT } from './graph-cell'
@@ -369,6 +370,7 @@ export function GitGraph() {
               head={log?.head ?? null}
               branch={log?.branch ?? null}
               refsAt={refsAt}
+              allRefs={log?.refs ?? []}
               selected={selected}
               matches={matchSet}
               current={current}
@@ -466,6 +468,7 @@ function Table({
   head,
   branch,
   refsAt,
+  allRefs,
   selected,
   matches,
   current,
@@ -483,6 +486,8 @@ function Table({
   head: string | null
   branch: string | null
   refsAt: Map<string, GraphRef[]>
+  /** Every branch and tag, for the card over a commit's dot */
+  allRefs: GraphRef[]
   selected: string | null
   matches: Set<number>
   current: number | undefined
@@ -494,10 +499,18 @@ function Table({
   footer: React.ReactNode
 }) {
   const [view, setView] = useState({ top: 0, height: 800 })
+  const [hover, setHover] = useState<DotHover | null>(null)
+  // Its dot may move or go without a scroll (a refresh, the details closing): so does the card.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: cleared whenever the rows or the gap change.
+  useEffect(() => setHover(null), [rows, gap?.at, gap?.height])
   useEffect(() => {
     const box = tableRef.current
     if (!box) return
-    const update = () => setView({ top: box.scrollTop, height: box.clientHeight })
+    const update = () => {
+      setView({ top: box.scrollTop, height: box.clientHeight })
+      // The card stays by its dot: once the dot moves it goes.
+      setHover(null)
+    }
     update()
     const observer = new ResizeObserver(update)
     observer.observe(box)
@@ -555,6 +568,11 @@ function Table({
                     head={row.hash === head}
                     worktree={worktree}
                     belowWorktree={index === 1 && rows[0]?.hash === WORKTREE}
+                    onDot={
+                      worktree
+                        ? undefined
+                        : (dot) => setHover(dot && { hash: row.hash, color: graph.color, dot })
+                    }
                   />
                 )}
               </span>
@@ -587,6 +605,7 @@ function Table({
         })}
         {details}
       </div>
+      {hover && <CommitCard key={hover.hash} hover={hover} refs={allRefs} branch={branch} />}
       {footer}
     </div>
   )

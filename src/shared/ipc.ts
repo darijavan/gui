@@ -5,6 +5,7 @@ import type { DevicePoint, DeviceRect } from './coords'
 import type { DeviceInput, PreviewTarget } from './device'
 import type { FindCommand, FindResult } from './find'
 import type {
+  CommitContains,
   CommitDetails,
   GraphDiff,
   GraphLog,
@@ -139,6 +140,7 @@ export const Invoke = {
   getGraph: 'graph:get',
   graphLog: 'graph:log',
   graphCommit: 'graph:commit',
+  graphContains: 'graph:contains',
   graphDiff: 'graph:diff',
   graphWorktreeDiff: 'graph:worktree-diff',
   graphMenu: 'graph:menu',
@@ -819,6 +821,8 @@ export interface GuiApi {
   /** The commits asked for, with every branch and tag; null with no repo to read */
   graphLog(query: GraphQuery): Promise<GraphLog | null>
   graphCommit(hash: string): Promise<CommitDetails | null>
+  /** For the card over a commit's dot: whether HEAD has it, and the branches that do */
+  graphContains(hash: string): Promise<CommitContains | null>
   /** A file's diff in a commit, against its first parent */
   graphDiff(hash: string, path: string): Promise<GraphDiff | null>
   /** An uncommitted file's diff, as the source control panel shows it */

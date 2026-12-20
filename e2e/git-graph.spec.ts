@@ -64,6 +64,19 @@ test('the Git Graph shows the history, and a commit’s files and diffs', async 
   ).toBeVisible()
   await shot(graph, 'git-graph')
 
+  // Resting on a commit's dot: a card says whether HEAD has it, and which branches do.
+  await graph
+    .getByRole('button', { name: /Add notes/ })
+    .locator('circle[r="8"]')
+    .hover()
+  const card = graph.getByRole('tooltip')
+  await expect(card.getByText('This commit is included in HEAD')).toBeVisible()
+  await expect(card.getByTitle('Branch feat/notes')).toBeVisible()
+  await expect(card.getByTitle(`${main} (checked out)`)).toBeVisible()
+  await shot(graph, 'git-graph-card')
+  await graph.mouse.move(600, 600)
+  await expect(card).toBeHidden()
+
   // A merge's files are against its first parent: only what the branch brought.
   await merge.click()
   const details = graph.getByRole('region', { name: /^Commit / })

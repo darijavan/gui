@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { MAX_COMMIT_MESSAGE, MAX_SCM_DIFF_BYTES } from '../shared/bounded'
 import {
   boundedCommitFiles,
+  type CommitContains,
   type CommitDetails,
   DETAILS_FORMAT,
   diffBody,
@@ -596,6 +597,24 @@ export class SourceControl extends EventEmitter<{ change: [state: ScmState]; dis
     if (!details) return null
     const files = await this.commitFiles(repo.top, hash, details.parents[0] ?? null)
     return { ...details, ...boundedCommitFiles(files) }
+  }
+
+  /** Whether HEAD has the commit, and which branches do. */
+  async commitContains(hash: string): Promise<CommitContains | null> {
+    const repo = await this.graphRepo()
+    if (!repo) return null
+    const [head, refs] = await Promise.all([
+      this.git(repo.top, ['merge-base', '--is-ancestor', hash, 'HEAD']),
+      this.git(repo.top, [
+        'for-each-ref',
+        '--format=%(refname)',
+        `--contains=${hash}`,
+        'refs/heads',
+        'refs/remotes',
+      ]),
+    ])
+    if (refs.code !== 0) return null
+    return { head: head.code === 0, refs: refs.stdout.split('\n').filter(Boolean) }
   }
 
   private async commitFiles(top: string, hash: string, parent: string | null) {

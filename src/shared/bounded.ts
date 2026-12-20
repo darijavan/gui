@@ -233,6 +233,8 @@ export const MAX_COMMIT_MESSAGE = 64 * 1024
  */
 export const GRAPH_PAGE = 300
 export const MAX_GRAPH_COMMITS = 10_000
+/** Branches named on the card over a commit's dot; past it, how many more */
+export const MAX_CARD_BRANCHES = 12
 
 /** Phone screen frames sent to the page that draws them and not yet drawn (main/device/frames.ts). */
 export const MAX_DEVICE_FRAMES_IN_FLIGHT = 4

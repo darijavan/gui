@@ -81,6 +81,7 @@ export interface AllIpcRequests {
   [Invoke.getGraph]: Contract<'getGraph'>
   [Invoke.graphLog]: Contract<'graphLog'>
   [Invoke.graphCommit]: Contract<'graphCommit'>
+  [Invoke.graphContains]: Contract<'graphContains'>
   [Invoke.graphDiff]: Contract<'graphDiff'>
   [Invoke.graphWorktreeDiff]: Contract<'graphWorktreeDiff'>
   [Invoke.graphMenu]: Contract<'graphMenu'>
