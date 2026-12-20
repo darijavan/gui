@@ -325,6 +325,8 @@ export const Send = {
   scmToggleDock: 'scm:toggle-dock',
   scmExpand: 'scm:expand',
   scmMorphed: 'scm:morphed',
+  bubbleHover: 'panel:bubble-hover',
+  panelPressed: 'panel:pressed',
   /** The source control panel's Git Graph button: the project's Git Graph window */
   openGitGraph: 'scm:open-graph',
   graphRefresh: 'graph:refresh',
@@ -815,6 +817,10 @@ export interface GuiApi {
   scmExpand(): void
   /** The page's panel has morphed into `form`: the view can take its size */
   scmMorphed(form: ChatForm): void
+  /** The pointer is over this page's bubble (the chat's or source control's), or has left it */
+  bubbleHover(hovered: boolean): void
+  /** A press anywhere in this page's floating panel or bubble: it comes to the front of its stack */
+  panelPressed(): void
   /** The project's Git Graph window, opened or brought to the front */
   openGitGraph(): void
 

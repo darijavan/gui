@@ -4,18 +4,11 @@ import {
   type ReactNode,
   type PointerEvent as ReactPointerEvent,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from 'react'
-import {
-  BUBBLE,
-  PANEL_SHADOW_MARGIN,
-  TAB_ROW_HEIGHT,
-  TOOLBAR_HEIGHT,
-  TRAFFIC_LIGHTS_INSET,
-} from '../../../shared/layout'
+import { TAB_ROW_HEIGHT, TOOLBAR_HEIGHT, TRAFFIC_LIGHTS_INSET } from '../../../shared/layout'
 import { IS_MAC } from '../../../shared/platform'
 import { acceleratorKeys, commandKeyPressed } from '../../../shared/shortcuts'
 import {
@@ -30,14 +23,8 @@ import {
   type ScmState,
   type ScmTreeNode,
 } from '../../../shared/source-control'
-import {
-  CHAT_FORMS,
-  type ChatForm,
-  PANEL_EDGES,
-  type PanelCorner,
-  type PanelEdge,
-} from '../../../shared/types'
-import { Morph } from '../chat/morph'
+import { PANEL_EDGES, type PanelEdge } from '../../../shared/types'
+import { FloatingForms, useBubble } from '../chat/floating-forms'
 import { gui } from '../lib/api'
 import { cn } from '../lib/cn'
 import { Input, Textarea } from '../lib/field'
@@ -60,7 +47,7 @@ import {
   X,
 } from '../lib/icons'
 import { CORNER_CLASS, DOCKED_CLASS, EDGE_CLASS, RESIZE_STEP } from '../lib/panel-edges'
-import { createPostDragClickGuard, dragWithSlop, trackDrag } from '../lib/pointer-drag'
+import { trackDrag } from '../lib/pointer-drag'
 import { SidebarTabs } from '../lib/sidebar-tabs'
 import { PanelHeader } from '../lib/surface'
 import { useWindowTooltips } from '../lib/tooltips'
@@ -127,156 +114,46 @@ export function SourceControlPanel() {
   // Floating, the view has a transparent margin around the card for its shadow. The strong
   // hairline is the chat's: the card floats over whatever page the preview shows.
   return (
-    <Floating
+    <FloatingForms
       form={panel?.form ?? 'panel'}
       corner={panel?.corner ?? { x: 'right', y: 'top' }}
-      busy={panel?.scm.kind === 'repo' && panel.scm.busy !== null}
-    >
-      <div className="group/scm absolute inset-0 flex flex-col overflow-hidden rounded-xl border border-line-strong bg-raised text-body text-fg shadow-panel">
-        {content}
-      </div>
-      {PANEL_EDGES.map((edge) => (
-        <ResizeHandle key={edge} edge={edge} />
-      ))}
-    </Floating>
+      panel={
+        <>
+          <div className="group/scm absolute inset-0 flex flex-col overflow-hidden rounded-xl border border-line-strong bg-raised text-body text-fg shadow-panel">
+            {content}
+          </div>
+          {PANEL_EDGES.map((edge) => (
+            <ResizeHandle key={edge} edge={edge} />
+          ))}
+        </>
+      }
+      bubble={<Bubble busy={panel?.scm.kind === 'repo' && panel.scm.busy !== null} />}
+      // Kept, a half-written commit message is still there when it's back.
+      keepPanel
+      // Back in the panel, the commit message rather than the first button.
+      focusInPanel="textarea"
+      onMorphed={(shown) => gui.scmMorphed(shown)}
+    />
   )
 }
-
-/**
- * The floating panel (`children`), or its bubble once the user has pressed in the page, each at
- * the view's anchored corner, morphing between them as the floating chat does (chat/morph.ts).
- * Main keeps the view the panel's size until told the panel has gone into the bubble. The panel
- * stays mounted meanwhile, so a half-written commit message is still there when it's back.
- */
-function Floating({
-  form,
-  corner,
-  busy,
-  children,
-}: {
-  form: ChatForm
-  corner: PanelCorner
-  busy: boolean
-  children: ReactNode
-}) {
-  const elements = useRef<Partial<Record<ChatForm, HTMLElement | null>>>({})
-  const morph = useRef<Morph | null>(null)
-  const { x: cornerX, y: cornerY } = corner
-  /** The bubble stays drawn while the panel grows back out of it. */
-  const [bubbleDrawn, setBubbleDrawn] = useState(form === 'bubble')
-  /**
-   * The panel has gone into the bubble: it's out of rendering, so the view shrinking around the
-   * bubble doesn't lay its file list out again at the bubble's size (it keeps its state).
-   */
-  const [panelGone, setPanelGone] = useState(form === 'bubble')
-  useLayoutEffect(() => {
-    if (form === 'bubble') setBubbleDrawn(true)
-    else setPanelGone(false)
-    // The keyboard moves on from the form going away, now inert, to the one taking its place.
-    const active = document.activeElement
-    const left = CHAT_FORMS.some(
-      (each) => each !== form && elements.current[each]?.contains(active),
-    )
-    if (left && document.hasFocus()) {
-      // Back in the panel, the commit message, if there is one, rather than the first button.
-      const layer = elements.current[form]
-      const next =
-        (form === 'panel' && layer?.querySelector<HTMLElement>('textarea')) ||
-        layer?.querySelector<HTMLElement>('button')
-      next?.focus({ preventScroll: true })
-    }
-    morph.current ??= new Morph(form, {
-      element: (each) => elements.current[each] ?? null,
-      gone: (shown) => {
-        if (shown === 'panel') setBubbleDrawn(false)
-        else setPanelGone(true)
-        gui.scmMorphed(shown)
-      },
-    })
-    morph.current.to(form, { x: cornerX, y: cornerY })
-  }, [form, cornerX, cornerY])
-  useEffect(() => () => morph.current?.stop(), [])
-
-  const layer = (each: ChatForm) => ({
-    ref: (el: HTMLElement | null) => {
-      elements.current[each] = el
-    },
-    inert: each !== form,
-  })
-  return (
-    <div className="relative h-dvh">
-      <div
-        {...layer('panel')}
-        className={cn('absolute', form !== 'panel' && 'pointer-events-none')}
-        style={{
-          inset: PANEL_SHADOW_MARGIN,
-          contentVisibility: form === 'bubble' && panelGone ? 'hidden' : undefined,
-        }}
-      >
-        {children}
-      </div>
-      {(form === 'bubble' || bubbleDrawn) && (
-        <div
-          {...layer('bubble')}
-          className={cn('absolute', form !== 'bubble' && 'pointer-events-none')}
-          style={{
-            [corner.x]: PANEL_SHADOW_MARGIN,
-            [corner.y]: PANEL_SHADOW_MARGIN,
-            width: BUBBLE.width,
-            height: BUBBLE.height,
-          }}
-        >
-          <Bubble busy={busy} />
-        </div>
-      )}
-    </div>
-  )
-}
-
-/** How far the pointer moves before pressing the bubble drags it instead of clicking it. */
-const BUBBLE_DRAG_SLOP = 5
 
 /**
  * The floating panel tucked away: clicking it brings the panel back; dragging it moves it to
  * another corner, as the chat's bubble does.
  */
 function Bubble({ busy }: { busy: boolean }) {
-  /** A drag just ended: the click that follows its pointerup doesn't open the panel. */
-  const clickGuard = useRef<ReturnType<typeof createPostDragClickGuard> | null>(null)
-  clickGuard.current ??= createPostDragClickGuard()
-  useEffect(() => () => clickGuard.current?.dispose(), [])
-  const onPointerDown = (event: ReactPointerEvent<HTMLButtonElement>) => {
-    if (event.button !== 0) return
-    const button = event.currentTarget
-    const guard = clickGuard.current
-    guard?.reset()
-    const { screenX, screenY, clientX, clientY } = event
-    gui.scmGrab({ screenX, screenY, clientX, clientY })
-    const gate = dragWithSlop(
-      BUBBLE_DRAG_SLOP,
-      (dx, dy) => {
-        guard?.arm()
-        gui.scmDrag(dx, dy)
-      },
-      (velocity, dragged) => {
-        gui.scmEndDrag(velocity)
-        if (!dragged) return
-        // Off the bubble, so Space or Enter afterwards doesn't open the panel.
-        button.blur()
-        guard?.release()
-      },
-    )
-    trackDrag(event, gate.move, gate.end)
-  }
+  const { props, clicked } = useBubble({
+    grab: gui.scmGrab,
+    drag: gui.scmDrag,
+    end: gui.scmEndDrag,
+  })
   return (
     <button
       type="button"
       aria-label="Show source control"
       title="Show source control"
-      onPointerDown={onPointerDown}
-      onClick={(event) => {
-        if (!clickGuard.current?.shouldSuppress(event.detail)) gui.scmExpand()
-      }}
+      {...props}
+      onClick={(event) => clicked(event) && gui.scmExpand()}
       // Floats over the page like the chat's bubble: the same strong hairline and shadow.
       className="flex size-full cursor-grab items-center justify-center rounded-full border border-line-strong bg-raised text-muted shadow-panel transition-colors hover:text-fg hover:tint active:cursor-grabbing"
     >

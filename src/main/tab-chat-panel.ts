@@ -1,7 +1,14 @@
 import { BrowserWindow, screen, type WebContentsView } from 'electron'
 import { viewportRectFrom, viewRectFromViewport } from '../shared/coords'
 import { Events } from '../shared/ipc'
-import { BUBBLE, PANEL_SHADOW_MARGIN, TAB_ROW_HEIGHT, TOOLBAR_HEIGHT } from '../shared/layout'
+import {
+  BUBBLE,
+  FLOATING_HEADER,
+  PANEL_MARGIN,
+  PANEL_SHADOW_MARGIN,
+  TAB_ROW_HEIGHT,
+  TOOLBAR_HEIGHT,
+} from '../shared/layout'
 import { SPRINGS, type SpringConfig } from '../shared/motion'
 import { IS_MAC } from '../shared/platform'
 import type {
@@ -18,16 +25,19 @@ import type {
 } from '../shared/types'
 import {
   type Anchor,
+  anchorArea,
   anchorFor,
   cornerPoint,
   fadeIn,
+  insideShadow,
   landingCorner,
+  MORPH_TIMEOUT_MS,
   maxFloatingSize,
-  PANEL_MARGIN,
   placeFloatingForm,
 } from './chat-presentation'
 import { DockMorph } from './dock-morph'
 import { dockTarget, existingDockTarget } from './dock-target'
+import type { FloatingStack, Stackable } from './floating-stack'
 import { windowChrome } from './os'
 import { Flight, prefersReducedMotion } from './panel-flight'
 import { type ChatSize, getPrefs, setPrefs } from './prefs'
@@ -52,11 +62,8 @@ const PULL_SLOP = 10
 const DOCK_ZONE = 56
 /** Once the target shows, it stays until the pointer is this much further from the edge. */
 const DOCK_ZONE_HOLD = 24
-/** The floating panel's header (PanelHeader's h-9) */
-const FLOATING_HEADER = 36
 /** The floating panel's corners (rounded-xl) */
 const CARD_RADIUS = 12
-const MORPH_TIMEOUT_MS = 700
 /**
  * How long after the user went back to their app the floating panel shrinks to its message
  * box: long enough that a glance at the page and back doesn't fold the conversation away.
@@ -81,6 +88,8 @@ export interface ChatPanelOwner {
   readonly title: string | null
   readonly morph: PreviewMorph
   readonly state: TabState
+  /** The window's floating panels, stacked where they share a corner */
+  readonly stack: FloatingStack
   /** The agent's preview tools are sending their input to the page right now */
   readonly agentInput: boolean
   patch(patch: Partial<TabState>): void
@@ -108,7 +117,7 @@ export interface ChatPanelOwner {
  * popped out.
  * ProjectTab owns preview layout; this owns the chat view's place and springs.
  */
-export class ChatPanel {
+export class ChatPanel implements Stackable {
   /**
    * Where the floating panel sits: by one of its corners, from the canvas's same corner, so it
    * stays there as the window and the logs resize.
@@ -283,6 +292,7 @@ export class ChatPanel {
     if (this.tab.host.focusMode) return this.focusChat()
     this.untuck()
     if (this.docked) this.tab.morphLayout('dock')
+    else if (!this.tab.state.chatVisible) this.tab.stack.raise(this)
     this.tab.patch({ chatVisible: !this.tab.state.chatVisible })
     if (this.docked) {
       if (this.tab.state.chatVisible) this.holdDock()
@@ -603,6 +613,7 @@ export class ChatPanel {
       caughtRect ?? this.floatingRect(contentWidth, contentHeight),
       this.anchor,
     )
+    this.tab.stack.raise(this)
     this.drag = {
       pointer,
       grab: { x: pointer.x - corner.x, y: pointer.y - corner.y },
@@ -840,7 +851,8 @@ export class ChatPanel {
       const [contentWidth, contentHeight] = this.tab.host.win.getContentSize()
       const area = this.anchorArea(contentWidth, contentHeight)
       const max = maxFloatingSize(contentWidth, area, PANEL_MIN.height)
-      const panel = this.floatingRect(contentWidth, contentHeight)
+      // Its own edges, as if alone in its corner: its place in a stack stays on top of them.
+      const panel = this.floatingRect(contentWidth, contentHeight, false, this.viewForm, false)
       // Resized from where it's held: it's the edges that move now.
       this.endDrag()
       let left = panel.x
@@ -918,8 +930,9 @@ export class ChatPanel {
     if (!this.popout) this.showPanel()
   }
 
-  /** Brings the chat back in the window if ⌘B hid it. */
+  /** Brings the chat back in the window if ⌘B hid it, in front of any panels stacked with it. */
   private showPanel() {
+    if (!this.docked) this.tab.stack.raise(this)
     if (!this.tab.state.chatVisible) {
       if (this.docked) {
         this.tab.morphLayout('dock')
@@ -1035,13 +1048,7 @@ export class ChatPanel {
    */
   floatingChat(): FloatingChat | null {
     if (!this.chatShown || this.docked) return null
-    const view = this.tab.chatView.getBounds()
-    const rect = {
-      x: view.x + PANEL_SHADOW_MARGIN,
-      y: view.y + PANEL_SHADOW_MARGIN,
-      width: view.width - PANEL_SHADOW_MARGIN * 2,
-      height: view.height - PANEL_SHADOW_MARGIN * 2,
-    }
+    const rect = insideShadow(this.tab.chatView.getBounds())
     return { rect, corner: { x: this.anchor.x, y: this.anchor.y } }
   }
 
@@ -1120,7 +1127,12 @@ export class ChatPanel {
     else if (this.viewCollapsed) this.settleCollapse(true)
     else if (form === 'panel' && this.viewForm === 'panel') this.awaitCollapse()
     else this.settleCollapse(true)
-    if (this.shape) this.placeShape(contentWidth, contentHeight)
+    // Its place in its stack moved (its own form or size changed, or the others did): it flies
+    // there from where it's drawn.
+    const resting = !this.shape && !this.flight && !this.heldAt && !this.drag
+    if (this.tab.stack.moved(this, resting))
+      this.fly(insideShadow(this.tab.chatView.getBounds()), { x: 0, y: 0 }, SPRINGS.default)
+    else if (this.shape) this.placeShape(contentWidth, contentHeight)
     else
       this.tab.chatView.setBounds(this.floatingBounds(contentWidth, contentHeight, this.viewForm))
     this.showFloat(float)
@@ -1177,6 +1189,7 @@ export class ChatPanel {
     contentHeight: number,
     atRest = false,
     form: ChatForm = this.viewForm,
+    stacked = true,
   ): Rect {
     const area = this.anchorArea(contentWidth, contentHeight)
     const held = !atRest && this.heldAt ? cornerPoint(this.heldAt, this.anchor) : null
@@ -1190,7 +1203,7 @@ export class ChatPanel {
     // Held, it stays under the pointer even over the toolbar (as the sidebar's header is, pulled
     // off); let go, it comes back below it.
     const highest = dragged ? 0 : this.tab.host.chromeHeight
-    return placeFloatingForm({
+    const rect = placeFloatingForm({
       form,
       panelSize: this.floatingSize(contentWidth, contentHeight, this.viewCollapsed),
       bubbleSize: BUBBLE,
@@ -1201,6 +1214,36 @@ export class ChatPanel {
       highest,
       bottomEdge: free ? contentHeight : area.y + area.height,
     })
+    // At rest, it takes its place among the panels in its corner.
+    return point === null && stacked ? this.tab.stack.place(this, form, rect) : rect
+  }
+
+  get view() {
+    return this.tab.chatView
+  }
+
+  stackEntry() {
+    if (!this.chatShown || this.docked || this.drag?.dragged || this.shape?.morph.docking)
+      return null
+    const [contentWidth, contentHeight] = this.tab.host.win.getContentSize()
+    return {
+      form: this.viewForm,
+      corner: { x: this.anchor.x, y: this.anchor.y },
+      rect: this.floatingRect(contentWidth, contentHeight, true, this.viewForm, false),
+      leaving: this.viewForm === 'panel' && this.bubbled,
+    }
+  }
+
+  restack() {
+    this.layoutChat()
+  }
+
+  /**
+   * Pressed or given the keyboard while floating: in front of the panels stacked with it, flying
+   * there from where it's drawn behind.
+   */
+  raise() {
+    if (this.chatShown && !this.docked && this.tab.stack.raise(this)) this.layoutChat()
   }
 
   private restingCorner(): Point {
@@ -1521,14 +1564,12 @@ export class ChatPanel {
   }
 
   private anchorArea(contentWidth: number, contentHeight: number): Rect {
-    const { canvas, chromeHeight } = this.tab.host
-    if (canvas.width > 0 && canvas.height > 0) return canvas
-    return { x: 0, y: chromeHeight, width: contentWidth, height: contentHeight - chromeHeight }
+    return anchorArea(this.tab.host, contentWidth, contentHeight)
   }
 
   private settleAnchor() {
     const [contentWidth, contentHeight] = this.tab.host.win.getContentSize()
-    const rect = this.floatingRect(contentWidth, contentHeight)
+    const rect = this.floatingRect(contentWidth, contentHeight, false, this.viewForm, false)
     const area = this.anchorArea(contentWidth, contentHeight)
     this.anchor = anchorFor(rect, area, {
       x: rect.x + rect.width / 2 < area.x + area.width / 2 ? 'left' : 'right',
@@ -1596,13 +1637,7 @@ export class ChatPanel {
       width: scaled.width,
       height: scaled.height,
     }
-    const view = this.tab.chatView.getBounds()
-    const panel = {
-      x: view.x + PANEL_SHADOW_MARGIN,
-      y: view.y + PANEL_SHADOW_MARGIN,
-      width: view.width - PANEL_SHADOW_MARGIN * 2,
-      height: view.height - PANEL_SHADOW_MARGIN * 2,
-    }
+    const panel = insideShadow(this.tab.chatView.getBounds())
     const overlaps =
       element.x < panel.x + panel.width &&
       element.x + element.width > panel.x &&

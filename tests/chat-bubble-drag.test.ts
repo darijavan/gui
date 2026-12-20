@@ -6,16 +6,16 @@ import {
   cornerPoint,
   inCorner,
   landingCorner,
-  PANEL_MARGIN,
   placeFloatingForm,
   placeFloatingRect,
 } from '../src/main/chat-presentation'
+import { CARD_PEEK, FloatingStack, type Stackable } from '../src/main/floating-stack'
 import {
   createPostDragClickGuard,
   dragWithSlop,
   trackDrag,
 } from '../src/renderer/src/lib/pointer-drag'
-import { BUBBLE, PANEL_SHADOW_MARGIN, TOOLBAR_HEIGHT } from '../src/shared/layout'
+import { BUBBLE, PANEL_MARGIN, PANEL_SHADOW_MARGIN, TOOLBAR_HEIGHT } from '../src/shared/layout'
 import type { ChatFloat, Rect } from '../src/shared/types'
 import { ELECTRON_EXPORTS } from './electron-stand-in'
 
@@ -78,11 +78,14 @@ function createPanelHarness({
   width = 1100,
   height = 680,
   corner = { x: 'left', y: 'bottom' } as const,
+  stackedWith = [],
 }: {
   selecting?: boolean
   width?: number
   height?: number
   corner?: { x: 'left' | 'right'; y: 'top' | 'bottom' }
+  /** Other floating panels, behind the chat at first */
+  stackedWith?: Stackable[]
 } = {}) {
   setPrefs({ chatCorner: corner, chatSidebar: false, chatSidebarSide: 'left' })
   dockTargetViewsShown = 0
@@ -216,6 +219,11 @@ function createPanelHarness({
     layout() {
       panel.layoutChat()
     },
+    stack: new FloatingStack(
+      () => [...stackedWith, panel],
+      () => host.canvas,
+      () => {},
+    ),
     chatPlaced: () => {},
     chatBehind: false,
     sidebarGrouped: false,
@@ -748,6 +756,56 @@ test('still bubble click re-layouts if canvas changes during press and ignores l
     h.panel.endDragChat({ x: 0, y: 0 })
     expect(h.bounds.y + h.bounds.height - SHADOW).toBe(400 - PANEL_MARGIN)
     expect(h.panel.consumeCatchClick()).toBe(false)
+  } finally {
+    h.dispose()
+  }
+})
+
+/** Another floating panel resting in the chat's top-left corner */
+function standIn(): Stackable {
+  return {
+    view: {} as Stackable['view'],
+    stackEntry: () => ({
+      form: 'panel',
+      corner: { x: 'left', y: 'top' },
+      rect: { x: PANEL_MARGIN, y: TOOLBAR_HEIGHT + PANEL_MARGIN, width: 320, height: 400 },
+    }),
+    restack: () => {},
+  }
+}
+
+test('resizing the chat in front of another panel keeps it where it is in the stack', () => {
+  const h = createPanelHarness({
+    selecting: false,
+    corner: { x: 'left', y: 'top' },
+    stackedWith: [standIn()],
+  })
+  try {
+    h.panel.expandChat()
+    const before = h.bounds
+    expect(before.y + SHADOW).toBe(TOOLBAR_HEIGHT + PANEL_MARGIN + CARD_PEEK)
+    for (let step = 0; step < 4; step++) h.panel.resizeChat('right', 10, 0)
+    h.panel.endResizeChat()
+    expect(h.bounds).toEqual({ ...before, width: before.width + 40 })
+  } finally {
+    h.dispose()
+  }
+})
+
+test('a permission card brings the chat to the front of its stack', () => {
+  const other = standIn()
+  const h = createPanelHarness({
+    selecting: false,
+    corner: { x: 'left', y: 'top' },
+    stackedWith: [other],
+  })
+  try {
+    h.owner.stack.raise(other)
+    h.owner.stack.settle()
+    const rest = (other.stackEntry() as NonNullable<ReturnType<Stackable['stackEntry']>>).rect
+    expect(h.owner.stack.place(other, 'panel', rest).y).toBe(rest.y + CARD_PEEK)
+    h.panel.onAttention()
+    expect(h.owner.stack.place(other, 'panel', rest).y).toBe(rest.y)
   } finally {
     h.dispose()
   }

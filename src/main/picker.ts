@@ -13,6 +13,7 @@ import {
   viewRectFromViewport,
 } from '../shared/coords'
 import { Events } from '../shared/ipc'
+import { PANEL_MARGIN } from '../shared/layout'
 import { SPRINGS, type SpringConfig } from '../shared/motion'
 import { IS_MAC } from '../shared/platform'
 import {
@@ -26,7 +27,6 @@ import {
   type VariationsBar,
 } from '../shared/types'
 import type { PickVoice } from '../shared/voice'
-import { PANEL_MARGIN } from './chat-presentation'
 import { glideMs } from './input-pace'
 import type { HoverLabel, Inspector } from './inspector'
 import { Flight, prefersReducedMotion } from './panel-flight'

@@ -1,5 +1,4 @@
 import {
-  type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
@@ -21,15 +20,7 @@ import {
 import { SPRINGS, Spring } from '../../../shared/motion'
 import { IS_MAC } from '../../../shared/platform'
 import { commandKeyPressed, withShortcut } from '../../../shared/shortcuts'
-import {
-  CHAT_FORMS,
-  type ChatFloat,
-  type ChatForm,
-  type ChatMeta,
-  PANEL_EDGES,
-  type PanelCorner,
-  type PanelEdge,
-} from '../../../shared/types'
+import { type ChatFloat, type ChatMeta, PANEL_EDGES, type PanelEdge } from '../../../shared/types'
 import { gui } from '../lib/api'
 import { cn } from '../lib/cn'
 import {
@@ -42,7 +33,7 @@ import {
 } from '../lib/icons'
 import { animateFade, animateSpring, motionMs, prefersReducedMotion } from '../lib/motion'
 import { CORNER_CLASS, DOCKED_CLASS, EDGE_CLASS, RESIZE_STEP } from '../lib/panel-edges'
-import { createPostDragClickGuard, dragWithSlop, trackDrag } from '../lib/pointer-drag'
+import { trackDrag } from '../lib/pointer-drag'
 import { SidebarTabs } from '../lib/sidebar-tabs'
 import { Badge, StatusDot } from '../lib/status'
 import { PanelHeader } from '../lib/surface'
@@ -50,7 +41,7 @@ import { useWindowTooltips } from '../lib/tooltips'
 import { IconButton, Spinner, TIGHT_HIT_AREA } from '../lib/ui'
 import { ArchivePopover } from './archive'
 import { Composer, ImageDropOverlay, useImageDrop } from './composer'
-import { Morph } from './morph'
+import { FloatingForms, useBubble } from './floating-forms'
 import { connectShape, currentShape, subscribeShape, useShaping } from './shape'
 import {
   connectChat,
@@ -499,11 +490,6 @@ function Body({ meta, turnIds, running }: { meta: ChatMeta; turnIds: string[]; r
   )
 }
 
-/** Puts a box in the view's `corner`, inside the shadow margin. */
-function atCorner(corner: PanelCorner): CSSProperties {
-  return { [corner.x]: PANEL_SHADOW_MARGIN, [corner.y]: PANEL_SHADOW_MARGIN }
-}
-
 /**
  * The floating chat as the panel (`children`), or the bubble while the user picks an element, each at the view's anchored corner. Changing form morphs (see
  * morph.ts): main keeps the view at the larger form's size meanwhile, and shrinks it once
@@ -521,70 +507,17 @@ function FloatingChat({
   children: ReactNode
 }) {
   const { form, corner, seq } = float
-  const elements = useRef<Partial<Record<ChatForm, HTMLElement | null>>>({})
-  const morph = useRef<Morph | null>(null)
-  /** The float the morph under way is for, which main checks the report against. */
-  const morphSeq = useRef(seq)
-  /** Forms still drawn: the current one, and any still morphing away. */
-  const [drawn, setDrawn] = useState<ChatForm[]>([form])
-
-  useLayoutEffect(() => {
-    // Mounted with the form, so the morph styles it before the first paint.
-    setDrawn((forms) => (forms.includes(form) ? forms : [...forms, form]))
-    // The control that was pressed is in the form going away, now inert: the keyboard moves on
-    // to the form taking its place (the bubble's button, the panel's message box).
-    const active = document.activeElement
-    const left = CHAT_FORMS.some(
-      (each) => each !== form && elements.current[each]?.contains(active),
-    )
-    if (left && document.hasFocus()) {
-      const next = elements.current[form]?.querySelector<HTMLElement>(
-        form === 'panel' ? '[data-composer]' : 'button',
-      )
-      next?.focus({ preventScroll: true })
-    }
-    morphSeq.current = seq
-    morph.current ??= new Morph(form, {
-      element: (each) => elements.current[each] ?? null,
-      gone: (shown) => {
-        setDrawn([shown])
-        gui.chatMorphed(shown, morphSeq.current)
-      },
-    })
-    morph.current.to(form, corner)
-  }, [form, corner, seq])
-  useEffect(() => () => morph.current?.stop(), [])
-
-  const layer = (each: ChatForm) => ({
-    'data-chat-form': each,
-    ref: (el: HTMLElement | null) => {
-      elements.current[each] = el
-    },
-    inert: each !== form,
-  })
-  const shows = (each: ChatForm) => each === form || drawn.includes(each)
-
   return (
-    <div className="relative h-dvh">
-      {shows('panel') && (
-        <div
-          {...layer('panel')}
-          className={cn('absolute', form !== 'panel' && 'pointer-events-none')}
-          style={{ inset: PANEL_SHADOW_MARGIN }}
-        >
-          {children}
-        </div>
-      )}
-      {shows('bubble') && (
-        <div
-          {...layer('bubble')}
-          className={cn('absolute', form !== 'bubble' && 'pointer-events-none')}
-          style={{ ...atCorner(corner), width: BUBBLE.width, height: BUBBLE.height }}
-        >
-          <ChatBubble running={running} picking={meta.selecting} />
-        </div>
-      )}
-    </div>
+    <FloatingForms
+      form={form}
+      corner={corner}
+      morphKey={seq}
+      panel={children}
+      bubble={<ChatBubble running={running} picking={meta.selecting} />}
+      focusInPanel="[data-composer]"
+      // The float the morph was for, which main checks the report against.
+      onMorphed={(shown) => gui.chatMorphed(shown, seq)}
+    />
   )
 }
 
@@ -810,9 +743,6 @@ function MoreButton() {
   )
 }
 
-/** How far the pointer moves before pressing the bubble drags it instead of clicking it. */
-const BUBBLE_DRAG_SLOP = 5
-
 /**
  * The floating panel out of the way while the user picks an element, or once they press in
  * the page with nothing in the panel for them. The panel morphs into this bubble at its
@@ -823,35 +753,13 @@ function ChatBubble({ running, picking }: { running: boolean; picking: boolean }
   const statusId = useId()
   // A permission card in the running turn; it shows once the panel is back.
   const waiting = useChat((s) => waitingCard(s.turns) !== null)
-  /** A drag just ended: ignore the pointer click that follows pointerup so the bubble stays closed. */
-  const clickGuard = useRef<ReturnType<typeof createPostDragClickGuard> | null>(null)
-  clickGuard.current ??= createPostDragClickGuard()
-  useEffect(() => () => clickGuard.current?.dispose(), [])
-  const onPointerDown = (event: ReactPointerEvent<HTMLButtonElement>) => {
-    if (event.button !== 0) return
-    const button = event.currentTarget
-    const guard = clickGuard.current
-    guard?.reset()
-    const { screenX, screenY, clientX, clientY } = event
-    gui.grabChat({ screenX, screenY, clientX, clientY })
-    const gate = dragWithSlop(
-      BUBBLE_DRAG_SLOP,
-      (dx, dy) => {
-        guard?.arm()
-        gui.dragChat(dx, dy)
-      },
-      (velocity, dragged) => {
-        gui.endDragChat(velocity)
-        if (!dragged) return
-        // Return focus off the bubble so Space/Enter afterwards doesn't expand the chat.
-        button.blur()
-        guard?.release()
-      },
-    )
-    trackDrag(event, gate.move, gate.end)
-  }
+  const { props, clicked } = useBubble({
+    grab: gui.grabChat,
+    drag: gui.dragChat,
+    end: gui.endDragChat,
+  })
   const onClick = (event: ReactMouseEvent<HTMLButtonElement>) => {
-    if (clickGuard.current?.shouldSuppress(event.detail)) return
+    if (!clicked(event)) return
     if (picking) gui.stopSelecting()
     else gui.expandChat()
   }
@@ -873,7 +781,7 @@ function ChatBubble({ running, picking }: { running: boolean; picking: boolean }
         aria-label="Show chat"
         aria-describedby={statusId}
         title={picking ? 'Show chat (exits design mode)' : 'Show chat'}
-        onPointerDown={onPointerDown}
+        {...props}
         onClick={onClick}
         onKeyDown={onKeyDown}
         // Floats over the page like the panel, so the same strong hairline and shadow.

@@ -29,6 +29,12 @@ export const TRAFFIC_LIGHTS_INSET = 84
 /** Transparent margin around the floating chat panel, so its shadow isn't clipped. */
 export const PANEL_SHADOW_MARGIN = 18
 
+/** A floating panel's header (PanelHeader's h-9) */
+export const FLOATING_HEADER = 36
+
+/** Space a floating panel leaves around itself in the window. */
+export const PANEL_MARGIN = 12
+
 /** The floating panel while the user picks an element: a round button at its anchored corner. */
 export const BUBBLE = { width: 44, height: 44 } as const
 

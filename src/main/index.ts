@@ -1677,6 +1677,11 @@ function registerIpc() {
   )
   onScm(Send.scmToggleDock, (panel) => panel.toggleDock())
   onScm(Send.scmExpand, (panel) => panel.expand())
+  // From the chat's page or source control's: whichever bubble the pointer is over.
+  ipcMain.on(Send.bubbleHover, (event, hovered: unknown) => {
+    if (typeof hovered === 'boolean') tabFor(event)?.bubbleHover(event.sender, hovered)
+  })
+  ipcMain.on(Send.panelPressed, (event) => tabFor(event)?.panelPressed(event.sender))
   onScm(Send.scmMorphed, (panel, form) => isChatForm(form) && panel.morphed(form))
   onScm(Send.openGitGraph, (panel) => panel.openGraph())
   // From either page in the sidebar they share: the chat's, or source control's.

@@ -1,4 +1,5 @@
 import type { BrowserWindow, WebContents } from 'electron'
+import { PANEL_MARGIN, PANEL_SHADOW_MARGIN } from '../shared/layout'
 import { project } from '../shared/motion'
 import type { ChatForm, PanelCorner, Rect } from '../shared/types'
 import { onDisplayFrames, type Point, prefersReducedMotion } from './panel-flight'
@@ -25,8 +26,28 @@ export function fadeIn(win: BrowserWindow, contents: WebContents) {
   })
 }
 
-/** Space the floating panel leaves around itself in the window. */
-export const PANEL_MARGIN = 12
+/** The page not saying a floating panel has gone into its bubble by then, its view shrinks anyway. */
+export const MORPH_TIMEOUT_MS = 700
+
+/** The canvas floating panels anchor in: below the chrome, beside any sidebar */
+export function anchorArea(
+  { canvas, chromeHeight }: { canvas: Rect; chromeHeight: number },
+  contentWidth: number,
+  contentHeight: number,
+): Rect {
+  if (canvas.width > 0 && canvas.height > 0) return canvas
+  return { x: 0, y: chromeHeight, width: contentWidth, height: contentHeight - chromeHeight }
+}
+
+/** A floating panel's view without the transparent margin around it for its shadow: the panel. */
+export function insideShadow(view: Rect): Rect {
+  return {
+    x: view.x + PANEL_SHADOW_MARGIN,
+    y: view.y + PANEL_SHADOW_MARGIN,
+    width: view.width - PANEL_SHADOW_MARGIN * 2,
+    height: view.height - PANEL_SHADOW_MARGIN * 2,
+  }
+}
 
 /** The anchor at `corner` of `area` (the canvas) that puts the floating panel at `rect`. */
 export function anchorFor(rect: Rect, area: Rect, corner: PanelCorner): Anchor {

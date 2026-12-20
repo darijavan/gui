@@ -1,21 +1,31 @@
 import { dialog, Menu, type MenuItemConstructorOptions, WebContentsView } from 'electron'
 import { ICON_THEMES, type IconThemeId } from '../shared/icon-theme'
 import { Events } from '../shared/ipc'
-import { BUBBLE, PANEL_SHADOW_MARGIN, TAB_ROW_HEIGHT, TOOLBAR_HEIGHT } from '../shared/layout'
+import {
+  BUBBLE,
+  FLOATING_HEADER,
+  PANEL_MARGIN,
+  PANEL_SHADOW_MARGIN,
+  TAB_ROW_HEIGHT,
+  TOOLBAR_HEIGHT,
+} from '../shared/layout'
 import { SPRINGS, type SpringConfig } from '../shared/motion'
 import { IS_MAC } from '../shared/platform'
 import type { ScmPanelState, ScmState } from '../shared/source-control'
 import type { ChatForm, ChatGrab, PanelCorner, PanelEdge, Point, Rect } from '../shared/types'
 import {
   type Anchor,
+  anchorArea,
   anchorFor,
   cornerPoint,
+  insideShadow,
   landingCorner,
+  MORPH_TIMEOUT_MS,
   maxFloatingSize,
-  PANEL_MARGIN,
   placeFloatingForm,
 } from './chat-presentation'
 import { dockTarget, existingDockTarget } from './dock-target'
+import type { FloatingStack, Stackable } from './floating-stack'
 import { openGitGraph } from './git-graph-window'
 import { Flight, prefersReducedMotion } from './panel-flight'
 import { type ChatSize, getPrefs, setPrefs } from './prefs'
@@ -43,10 +53,6 @@ const PULL_SLOP = 10
 const DOCK_ZONE = 56
 /** Once the target shows, it stays until the pointer is this much further from the edge. */
 const DOCK_ZONE_HOLD = 24
-/** The floating panel's header (PanelHeader's h-9) */
-const FLOATING_HEADER = 36
-/** The page not saying its panel has shrunk into the bubble by then, the view shrinks anyway. */
-const MORPH_TIMEOUT_MS = 700
 /** A press that catches the flying bubble isn't also the click that opens it. */
 const CATCH_CLICK_MS = 500
 
@@ -57,6 +63,8 @@ export interface SourceControlOwner {
   readonly resources: ProjectResources
   readonly disposed: boolean
   readonly state: TabState
+  /** The window's floating panels, stacked where they share a corner */
+  readonly stack: FloatingStack
   patch(patch: Partial<TabState>): void
   layout(): void
   /** The chat's sidebar, while it shows: its edge and width */
@@ -74,7 +82,7 @@ type DockSide = 'left' | 'right'
  * that sidebar as tabs, one in front. It shows the project's git repository (main's
  * SourceControl, one per opening) and reads it again every few seconds while it's in sight.
  */
-export class SourceControlPanel {
+export class SourceControlPanel implements Stackable {
   readonly view: WebContentsView
   private width = getPrefs().scmSidebarWidth
   private resizing: 'docked' | 'floating' | 'chat' | null = null
@@ -156,13 +164,21 @@ export class SourceControlPanel {
     this.tab.layout()
   }
 
+  /**
+   * Pressed while floating: in front of the panels stacked with it, flying there from where it's
+   * drawn behind.
+   */
+  raise() {
+    if (this.shown && !this.docked && this.tab.stack.raise(this)) this.layout()
+  }
+
   /** The bubble clicked: the panel comes back, with the keyboard. */
   expand() {
     if (!this.tucked || Date.now() - this.caughtAt < CATCH_CLICK_MS) return
     this.tucked = false
     // It opens at its corner, not around a bubble still flying there.
     this.flight?.finish()
-    this.raise()
+    this.tab.stack.raise(this)
     this.tab.layout()
     if (this.tab.host.isActive(this.tab)) this.view.webContents.focus()
   }
@@ -222,9 +238,17 @@ export class SourceControlPanel {
     return resources.sourceControl
   }
 
-  /** ⌥⌘B and the toolbar's button: shows or hides the panel; behind the chat, brings it to the front. */
+  /**
+   * ⌥⌘B and the toolbar's button: shows or hides the panel; behind the chat (in the sidebar they
+   * share, or stacked in its corner), brings it to the front, with the keyboard.
+   */
   toggle() {
     if (this.grouped && this.front === 'chat') return this.showTab('scm')
+    if (this.shown && !this.docked && this.tab.stack.covered(this)) {
+      this.raise()
+      if (this.tab.host.isActive(this.tab)) this.view.webContents.focus()
+      return
+    }
     this.setVisible(!this.tab.state.scmVisible)
   }
 
@@ -233,6 +257,7 @@ export class SourceControlPanel {
       return
     this.tucked = false
     this.tab.patch({ scmVisible: visible })
+    if (visible && !this.docked) this.tab.stack.raise(this)
     if (visible) this.joining = true
     this.tab.layout()
     if (visible) {
@@ -269,7 +294,8 @@ export class SourceControlPanel {
     const behind = grouped && this.front === 'chat'
     this.view.setVisible(shown && !behind && !this.tab.host.sheetShown)
     if (!shown) return
-    if (grouped && !behind) this.raise()
+    // In front in the sidebar it shares with the chat, it's over the chat's view.
+    if (grouped && !behind) this.tab.stack.raise(this)
     // Growing, the view is the panel's size at once; shrinking, once the panel has gone.
     const form: ChatForm = this.bubbled ? 'bubble' : 'panel'
     if (form === 'panel') this.settleForm('panel')
@@ -278,6 +304,10 @@ export class SourceControlPanel {
         this.morphTimer = null
         this.morphed('bubble')
       }, MORPH_TIMEOUT_MS)
+    // Its place in its stack moved (its own form changed, or the others did): it flies there from
+    // where it's drawn.
+    if (this.tab.stack.moved(this, !docked && !this.flight && !this.dragging))
+      return this.fly(insideShadow(this.view.getBounds()), { x: 0, y: 0 }, SPRINGS.default)
     const [contentWidth, contentHeight] = this.tab.host.win.getContentSize()
     const docks = grouped && chat ? chat.width : width
     this.view.setBounds(
@@ -291,6 +321,7 @@ export class SourceControlPanel {
         : this.floatingBounds(),
     )
     this.send()
+    this.tab.stack.settle()
   }
 
   /** The sidebar floats, or the floating panel docks: its header's button. */
@@ -305,26 +336,13 @@ export class SourceControlPanel {
     this.tucked = false
     if (docked) this.joining = true
     setPrefs(side ? { scmSidebar: docked, scmSidebarSide: side } : { scmSidebar: docked })
-    if (!docked) this.raise()
+    if (!docked) this.tab.stack.raise(this)
     this.tab.layout()
-  }
-
-  /**
-   * Over the chat: floating, the panel last pressed is on top; sharing its sidebar, the tab
-   * in front is.
-   */
-  private raise() {
-    if (!this.tab.host.isActive(this.tab)) return
-    const { contentView } = this.tab.host.win
-    const children = contentView.children
-    if (children.at(-1) !== this.view) contentView.addChildView(this.view)
   }
 
   /** The canvas the floating panel is anchored in: below the chrome, beside any sidebar */
   private anchorArea(contentWidth: number, contentHeight: number): Rect {
-    const { canvas, chromeHeight } = this.tab.host
-    if (canvas.width > 0 && canvas.height > 0) return canvas
-    return { x: 0, y: chromeHeight, width: contentWidth, height: contentHeight - chromeHeight }
+    return anchorArea(this.tab.host, contentWidth, contentHeight)
   }
 
   private floatingSize(contentWidth: number, area: Rect): ChatSize {
@@ -341,14 +359,14 @@ export class SourceControlPanel {
    * The floating panel where it's drawn: under the pointer, flying, or at its anchor; `atRest`,
    * where it comes to rest.
    */
-  private floatingRect(atRest = false, form = this.viewForm): Rect {
+  private floatingRect(atRest = false, form = this.viewForm, stacked = true): Rect {
     const [contentWidth, contentHeight] = this.tab.host.win.getContentSize()
     const area = this.anchorArea(contentWidth, contentHeight)
     const size = this.floatingSize(contentWidth, area)
     const drag = atRest ? null : this.dragging
     const dragged = drag && { x: drag.pointer.x - drag.grab.x, y: drag.pointer.y - drag.grab.y }
     const point = dragged || (!atRest && this.flight?.point) || null
-    return placeFloatingForm({
+    const rect = placeFloatingForm({
       form,
       panelSize: size,
       bubbleSize: BUBBLE,
@@ -360,6 +378,22 @@ export class SourceControlPanel {
       highest: dragged ? 0 : this.tab.host.chromeHeight,
       bottomEdge: dragged ? contentHeight : area.y + area.height,
     })
+    // At rest, it takes its place among the panels in its corner.
+    return point === null && stacked ? this.tab.stack.place(this, form, rect) : rect
+  }
+
+  stackEntry() {
+    if (!this.shown || this.docked || this.dragging?.moved) return null
+    return {
+      form: this.viewForm,
+      corner: { x: this.anchor.x, y: this.anchor.y },
+      rect: this.floatingRect(true, this.viewForm, false),
+      leaving: this.viewForm === 'panel' && this.bubbled,
+    }
+  }
+
+  restack() {
+    this.layout()
   }
 
   /** The view: the panel, and a transparent margin around it for its shadow. */
@@ -393,7 +427,7 @@ export class SourceControlPanel {
       this.readyDockTarget()
       return
     }
-    this.raise()
+    this.tab.stack.raise(this)
     const bubble = this.bubbled
     if (bubble && this.flight) this.caughtAt = Date.now()
     const rect = this.holdFlight() ?? this.floatingRect()
@@ -569,7 +603,8 @@ export class SourceControlPanel {
       velocity,
       config,
       target: () => cornerPoint(this.floatingRect(true), this.anchor),
-      frame: () => this.layout(),
+      // Only the view moves; the rest of the layout (the page's state) waits for it to land.
+      frame: () => this.view.setBounds(this.floatingBounds()),
       rest: () => {
         if (this.flight === flight) this.flight = null
         this.layout()
@@ -684,7 +719,8 @@ export class SourceControlPanel {
     this.dragging = null
     const area = this.anchorArea(contentWidth, contentHeight)
     const max = maxFloatingSize(contentWidth, area, FLOAT_MIN.height)
-    const panel = this.floatingRect()
+    // Its own edges, as if alone in its corner: its place in a stack stays on top of them.
+    const panel = this.floatingRect(false, this.viewForm, false)
     let left = panel.x
     let top = panel.y
     let right = panel.x + panel.width
@@ -715,7 +751,7 @@ export class SourceControlPanel {
       setPrefs({ scmSize: this.size })
       // Anchored by the corner it's nearest now, so it keeps its place as the window resizes.
       const [contentWidth, contentHeight] = this.tab.host.win.getContentSize()
-      const rect = this.floatingRect()
+      const rect = this.floatingRect(false, this.viewForm, false)
       const area = this.anchorArea(contentWidth, contentHeight)
       this.anchor = anchorFor(rect, area, {
         x: rect.x + rect.width / 2 < area.x + area.width / 2 ? 'left' : 'right',

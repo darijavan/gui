@@ -130,6 +130,7 @@ import { mergeLayout, nextFrameName, sameLayout } from './canvas-layout'
 import { availableModels, type BoardLayout, ChatController } from './chat'
 import { discardChatImages, saveChatImages } from './chat-image-assets'
 import { listedModels, modelsUnder, offersChoice, pickerFields } from './chat-models'
+import { anchorArea } from './chat-presentation'
 import { Checkpoints } from './checkpoints'
 import { openExternal } from './desktop-open'
 import { DevServer } from './dev-server'
@@ -140,6 +141,7 @@ import type { FramePort } from './device/frames'
 import { createDriver, deviceUnavailable } from './device/registry'
 import { type DeviceSession, type OpenApp, openPage, showDevice } from './device/session'
 import { ExternalOpens, USER_GESTURES } from './external-opens'
+import { FloatingStack } from './floating-stack'
 import { Guides } from './guides'
 import {
   chatReferences,
@@ -521,6 +523,18 @@ export class ProjectTab implements ChatPanelOwner {
   private readonly panel: ChatPanel
   /** The source control panel, docked opposite the chat's sidebar (tab-source-control.ts) */
   readonly scmPanel: SourceControlPanel
+  /** The floating chat and source control, stacked where they share a corner */
+  readonly stack = new FloatingStack(
+    // As `activate` adds them: the chat over source control.
+    () => [this.scmPanel, this.panel],
+    () => anchorArea(this.host, ...(this.host.win.getContentSize() as [number, number])),
+    (view) => {
+      if (!this.host.isActive(this)) return
+      const { contentView } = this.host.win
+      const { children } = contentView
+      if (children.includes(view) && children.at(-1) !== view) contentView.addChildView(view)
+    },
+  )
   /**
    * Where the preview is laid out, in the window: the view's bounds, except mid-morph, when
    * the view is out of sight. What picks, the chat's dodge and prompts measure against.
@@ -1136,6 +1150,8 @@ export class ProjectTab implements ChatPanelOwner {
     // Popped out, the chat is in its own window, which shows again with its tab.
     if (this.panel.popoutWindow) this.panel.popoutWindow.showInactive()
     else contentView.addChildView(this.chatView)
+    // Stacked, the floating panels go back in the order they were last raised.
+    this.stack.restore()
     this.layout()
     // A permission card that came up in the background is what the user switched here for
     // (in a focused window: focusing the chat would raise it).
@@ -1189,6 +1205,8 @@ export class ProjectTab implements ChatPanelOwner {
    * running; only picking an element, which needs the page on screen, ends.
    */
   deactivate() {
+    // A bubble under the pointer as the tab goes may never hear it leave.
+    this.stack.hide()
     // The agent's viewport doesn't outlast the tab in sight: the user's, back as they left it.
     this.agentViewport.restore(false)
     if (this.state.preview.selecting) void this.setSelecting(false)
@@ -4653,6 +4671,23 @@ export class ProjectTab implements ChatPanelOwner {
    */
   chatPlaced() {
     this.placeBar()
+    this.stack.settle()
+  }
+
+  /** A press in a floating panel's page (`wc`'s): it comes to the front of its stack. */
+  panelPressed(wc: WebContents) {
+    this.floatingPanel(wc)?.raise()
+  }
+
+  /** The pointer is over a floating panel's bubble (`wc`'s), or has left it. */
+  bubbleHover(wc: WebContents, hovered: boolean) {
+    const member = this.floatingPanel(wc)
+    if (member) this.stack.hover(member, hovered)
+  }
+
+  private floatingPanel(wc: WebContents) {
+    if (wc === this.chatView.webContents) return this.panel
+    return this.scmPanel.owns(wc) ? this.scmPanel : null
   }
 
   private placeBar() {
@@ -6371,6 +6406,9 @@ export class ProjectTab implements ChatPanelOwner {
     // Focus mode, which lays the tab out again, hides the drawer.
     this.syncDrawerOutput()
     if (this.disposed || !this.host.isActive(this)) return
+    // A floating panel coming, going or changing: the others in its corner move from where
+    // they're drawn now, before either is laid out again.
+    this.stack.settle()
     const area = this.previewArea()
     const preview = this.state.preview
     // Even while nothing shows, so a page that loads lays out at its viewport's size at once.
