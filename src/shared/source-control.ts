@@ -1,5 +1,6 @@
 import { MAX_SCM_FILES } from './bounded'
 import type { IconThemeId } from './icon-theme'
+import type { ChatForm, PanelCorner } from './types'
 
 /**
  * Source control: what the panel shows of the project's git repository, and the parsing of
@@ -121,6 +122,10 @@ export interface ScmPanelState {
   side: 'left' | 'right'
   /** The window's sidebar; otherwise a panel floating over the canvas */
   docked: boolean
+  /** Floating, the panel, or its bubble once the user has pressed in the page */
+  form: ChatForm
+  /** Floating, the corner it's anchored by, where the bubble sits */
+  corner: PanelCorner
   /** Sharing the chat's sidebar, as tabs: the header shows them */
   grouped: boolean
   /** The window's traffic lights are in the panel's header (a Mac, docked on the left) */

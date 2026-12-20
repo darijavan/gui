@@ -1676,6 +1676,8 @@ function registerIpc() {
     panel.endDrag(isPoint(velocity) ? velocity : undefined),
   )
   onScm(Send.scmToggleDock, (panel) => panel.toggleDock())
+  onScm(Send.scmExpand, (panel) => panel.expand())
+  onScm(Send.scmMorphed, (panel, form) => isChatForm(form) && panel.morphed(form))
   onScm(Send.openGitGraph, (panel) => panel.openGraph())
   // From either page in the sidebar they share: the chat's, or source control's.
   on(Send.showSidebarTab, (tab, which) => {

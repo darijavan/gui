@@ -192,6 +192,8 @@ const api: GuiApi = {
   scmDrag: send(Send.scmDrag),
   scmEndDrag: send(Send.scmEndDrag),
   scmToggleDock: send(Send.scmToggleDock),
+  scmExpand: send(Send.scmExpand),
+  scmMorphed: send(Send.scmMorphed),
   openGitGraph: send(Send.openGitGraph),
   getGraph: () => legacyInvoke(Invoke.getGraph),
   onGraphWindow: (cb) => subscribe(Events.graphWindow, cb),

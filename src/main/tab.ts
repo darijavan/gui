@@ -3340,7 +3340,7 @@ export class ProjectTab implements ChatPanelOwner {
     if (input.kind === 'text') this.panel.leftChat(true)
     else if (input.kind === 'touch' && input.phase === 'down') {
       this.panel.leftChat(true)
-      this.panel.pagePressed()
+      this.pagePressed()
     }
     device.windowInput(input)
   }
@@ -3537,7 +3537,7 @@ export class ProjectTab implements ChatPanelOwner {
       if (input.type === 'mouseDown') this.keyboardBeforeLoad = null
       // Using the app: the floating chat can get out of its way.
       if (input.type === 'mouseDown' || input.type === 'keyDown') this.panel.leftChat(true)
-      if (input.type === 'mouseDown') this.panel.pagePressed()
+      if (input.type === 'mouseDown') this.pagePressed()
     })
     wc.on('focus', () => {
       if (activeWc()) this.keepKeyboard()
@@ -4564,7 +4564,7 @@ export class ProjectTab implements ChatPanelOwner {
       },
       clicked: () => {
         this.keyboardBeforeLoad = null
-        this.panel.pagePressed()
+        this.pagePressed()
       },
       escape: () => {
         if (!this.host.focusMode || !this.host.isActive(this)) return false
@@ -6185,9 +6185,14 @@ export class ProjectTab implements ChatPanelOwner {
     this.unsent[part] = json
   }
 
-  /** A press in the page (the board's, from the chrome): see `ChatPanel.pagePressed`. */
+  /**
+   * A press in the page (the preview, a device, the board): the floating chat and source control,
+   * not in use, shrink to their bubbles. The agent's own presses (preview_click) aren't the user's.
+   */
   pagePressed() {
+    if (this.agentInput) return
     this.panel.pagePressed()
+    this.scmPanel.pagePressed()
   }
 
   /** The chat's own window while popped out, so menus and ⌘W can tell it's this tab's. */

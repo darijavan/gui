@@ -323,6 +323,8 @@ export const Send = {
   scmDrag: 'scm:drag',
   scmEndDrag: 'scm:drag-end',
   scmToggleDock: 'scm:toggle-dock',
+  scmExpand: 'scm:expand',
+  scmMorphed: 'scm:morphed',
   /** The source control panel's Git Graph button: the project's Git Graph window */
   openGitGraph: 'scm:open-graph',
   graphRefresh: 'graph:refresh',
@@ -809,6 +811,10 @@ export interface GuiApi {
   scmEndDrag(velocity: Point): void
   /** The sidebar floats, or the floating panel docks */
   scmToggleDock(): void
+  /** Its bubble clicked: the floating panel comes back */
+  scmExpand(): void
+  /** The page's panel has morphed into `form`: the view can take its size */
+  scmMorphed(form: ChatForm): void
   /** The project's Git Graph window, opened or brought to the front */
   openGitGraph(): void
 

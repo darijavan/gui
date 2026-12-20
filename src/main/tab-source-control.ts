@@ -1,11 +1,11 @@
 import { dialog, Menu, type MenuItemConstructorOptions, WebContentsView } from 'electron'
 import { ICON_THEMES, type IconThemeId } from '../shared/icon-theme'
 import { Events } from '../shared/ipc'
-import { PANEL_SHADOW_MARGIN, TAB_ROW_HEIGHT, TOOLBAR_HEIGHT } from '../shared/layout'
+import { BUBBLE, PANEL_SHADOW_MARGIN, TAB_ROW_HEIGHT, TOOLBAR_HEIGHT } from '../shared/layout'
 import { SPRINGS, type SpringConfig } from '../shared/motion'
 import { IS_MAC } from '../shared/platform'
 import type { ScmPanelState, ScmState } from '../shared/source-control'
-import type { ChatGrab, PanelCorner, PanelEdge, Point, Rect } from '../shared/types'
+import type { ChatForm, ChatGrab, PanelCorner, PanelEdge, Point, Rect } from '../shared/types'
 import {
   type Anchor,
   anchorFor,
@@ -13,7 +13,7 @@ import {
   landingCorner,
   maxFloatingSize,
   PANEL_MARGIN,
-  placeFloatingRect,
+  placeFloatingForm,
 } from './chat-presentation'
 import { dockTarget, existingDockTarget } from './dock-target'
 import { openGitGraph } from './git-graph-window'
@@ -45,6 +45,10 @@ const DOCK_ZONE = 56
 const DOCK_ZONE_HOLD = 24
 /** The floating panel's header (PanelHeader's h-9) */
 const FLOATING_HEADER = 36
+/** The page not saying its panel has shrunk into the bubble by then, the view shrinks anyway. */
+const MORPH_TIMEOUT_MS = 700
+/** A press that catches the flying bubble isn't also the click that opens it. */
+const CATCH_CLICK_MS = 500
 
 /** What the source control panel needs from its tab. */
 export interface SourceControlOwner {
@@ -81,8 +85,13 @@ export class SourceControlPanel {
   private size: ChatSize = getPrefs().scmSize
   /** Thrown, its anchored corner on its way to rest */
   private flight: Flight | null = null
-  /** The pointer has the floating panel: where it is, and where the anchored corner is from it */
-  private dragging: { pointer: Point; grab: Point } | null = null
+  /**
+   * The pointer has the floating panel: where it is, and where the anchored corner is from it;
+   * `moved`, it has followed the pointer, and `bubble`, it's the bubble being dragged.
+   */
+  private dragging: { pointer: Point; grab: Point; moved: boolean; bubble: boolean } | null = null
+  /** When a press last caught the bubble in flight, whose click doesn't open it */
+  private caughtAt = 0
   /** Pressed on the sidebar's header, where, and where the pointer is: not yet pulled off */
   private pull: { from: Point; pointer: Point } | null = null
   /** Let go now, it docks at this edge: the target shows there */
@@ -93,6 +102,11 @@ export class SourceControlPanel {
   private wasGrouped = false
   /** Source control is joining the chat's sidebar now (shown, or docked there) */
   private joining = false
+  /** Floating, shrunk to its bubble since the user pressed in the page, until it's clicked */
+  private tucked = false
+  /** The form the view is sized for: the panel's until the page says it has gone into the bubble */
+  private viewForm: ChatForm = 'panel'
+  private morphTimer: NodeJS.Timeout | null = null
   private poll: NodeJS.Timeout | null = null
   /** The opening whose SourceControl the page hears, and how to stop hearing it */
   private watching: { scm: SourceControl; off: () => void } | null = null
@@ -128,6 +142,42 @@ export class SourceControlPanel {
       state.board === null &&
       !this.tab.host.focusMode
     )
+  }
+
+  /** Floating, it's its bubble: tucked away since the user pressed in the page. */
+  private get bubbled() {
+    return this.tucked && this.shown && !this.docked
+  }
+
+  /** The user pressed in the page: the floating panel shrinks to its bubble, as the chat's does. */
+  pagePressed() {
+    if (this.tucked || !this.shown || this.docked || this.dragging) return
+    this.tucked = true
+    this.tab.layout()
+  }
+
+  /** The bubble clicked: the panel comes back, with the keyboard. */
+  expand() {
+    if (!this.tucked || Date.now() - this.caughtAt < CATCH_CLICK_MS) return
+    this.tucked = false
+    // It opens at its corner, not around a bubble still flying there.
+    this.flight?.finish()
+    this.raise()
+    this.tab.layout()
+    if (this.tab.host.isActive(this.tab)) this.view.webContents.focus()
+  }
+
+  /** The page's panel has gone into `form`: the view can shrink to it. */
+  morphed(form: ChatForm) {
+    if (form !== 'bubble' || !this.bubbled || this.viewForm === 'bubble') return
+    this.settleForm('bubble')
+    this.layout()
+  }
+
+  private settleForm(form: ChatForm) {
+    this.viewForm = form
+    if (this.morphTimer) clearTimeout(this.morphTimer)
+    this.morphTimer = null
   }
 
   /** The window's edge it docks at. */
@@ -181,6 +231,7 @@ export class SourceControlPanel {
   setVisible(visible: boolean) {
     if (visible && (!this.tab.state.project || this.tab.state.remote || this.tab.state.board))
       return
+    this.tucked = false
     this.tab.patch({ scmVisible: visible })
     if (visible) this.joining = true
     this.tab.layout()
@@ -210,6 +261,7 @@ export class SourceControlPanel {
     if (!shown || docked) {
       // Hidden or docked under the pointer: nothing follows it now. A press on the sidebar's
       // header (`pull`) waits on.
+      this.settleBubbleDrag()
       this.dragging = null
       if (this.dropping && !this.pull) this.showDrop(null)
       this.stopFlight()
@@ -218,6 +270,14 @@ export class SourceControlPanel {
     this.view.setVisible(shown && !behind && !this.tab.host.sheetShown)
     if (!shown) return
     if (grouped && !behind) this.raise()
+    // Growing, the view is the panel's size at once; shrinking, once the panel has gone.
+    const form: ChatForm = this.bubbled ? 'bubble' : 'panel'
+    if (form === 'panel') this.settleForm('panel')
+    else if (this.viewForm !== 'bubble' && !this.morphTimer)
+      this.morphTimer = setTimeout(() => {
+        this.morphTimer = null
+        this.morphed('bubble')
+      }, MORPH_TIMEOUT_MS)
     const [contentWidth, contentHeight] = this.tab.host.win.getContentSize()
     const docks = grouped && chat ? chat.width : width
     this.view.setBounds(
@@ -242,6 +302,7 @@ export class SourceControlPanel {
 
   private setDocked(docked: boolean, side?: DockSide) {
     this.docked = docked
+    this.tucked = false
     if (docked) this.joining = true
     setPrefs(side ? { scmSidebar: docked, scmSidebarSide: side } : { scmSidebar: docked })
     if (!docked) this.raise()
@@ -280,22 +341,24 @@ export class SourceControlPanel {
    * The floating panel where it's drawn: under the pointer, flying, or at its anchor; `atRest`,
    * where it comes to rest.
    */
-  private floatingRect(atRest = false): Rect {
+  private floatingRect(atRest = false, form = this.viewForm): Rect {
     const [contentWidth, contentHeight] = this.tab.host.win.getContentSize()
     const area = this.anchorArea(contentWidth, contentHeight)
     const size = this.floatingSize(contentWidth, area)
     const drag = atRest ? null : this.dragging
     const dragged = drag && { x: drag.pointer.x - drag.grab.x, y: drag.pointer.y - drag.grab.y }
     const point = dragged || (!atRest && this.flight?.point) || null
-    return placeFloatingRect({
-      size,
+    return placeFloatingForm({
+      form,
+      panelSize: size,
+      bubbleSize: BUBBLE,
       area,
       anchor: this.anchor,
       point,
       contentWidth,
       // Held, it stays under the pointer even over the toolbar; let go, it comes back below it.
       highest: dragged ? 0 : this.tab.host.chromeHeight,
-      bottom: (dragged ? contentHeight : area.y + area.height) - size.height,
+      bottomEdge: dragged ? contentHeight : area.y + area.height,
     })
   }
 
@@ -321,6 +384,8 @@ export class SourceControlPanel {
    */
   grab(at: ChatGrab) {
     if (!this.shown) return
+    // The bubble drags once the panel has gone into it.
+    if (this.bubbled && this.viewForm !== 'bubble') return
     const pointer = this.pointerAt(at)
     this.pull = null
     if (this.docked) {
@@ -329,9 +394,16 @@ export class SourceControlPanel {
       return
     }
     this.raise()
+    const bubble = this.bubbled
+    if (bubble && this.flight) this.caughtAt = Date.now()
     const rect = this.holdFlight() ?? this.floatingRect()
     const corner = cornerPoint(rect, this.anchor)
-    this.dragging = { pointer, grab: { x: pointer.x - corner.x, y: pointer.y - corner.y } }
+    this.dragging = {
+      pointer,
+      grab: { x: pointer.x - corner.x, y: pointer.y - corner.y },
+      moved: false,
+      bubble,
+    }
     this.readyDockTarget()
   }
 
@@ -347,6 +419,7 @@ export class SourceControlPanel {
     const drag = this.dragging
     if (!drag || !this.shown || this.docked) return
     drag.pointer = { x: drag.pointer.x + dx, y: drag.pointer.y + dy }
+    drag.moved = true
     this.followPointer()
   }
 
@@ -355,7 +428,8 @@ export class SourceControlPanel {
     const [contentWidth, contentHeight] = this.tab.host.win.getContentSize()
     const rect = this.floatingRect()
     this.anchor = anchorFor(rect, this.anchorArea(contentWidth, contentHeight), this.anchor)
-    const pointer = this.dragging?.pointer
+    // The bubble never docks: it only moves between corners.
+    const pointer = this.bubbled ? null : this.dragging?.pointer
     this.showDrop(pointer ? this.dropsAt(pointer, contentWidth) : null)
     this.layout()
   }
@@ -418,7 +492,12 @@ export class SourceControlPanel {
     }
     this.anchor = anchorFor(rect, area, corner)
     const at = cornerPoint(rect, corner)
-    this.dragging = { pointer, grab: { x: pointer.x - at.x, y: pointer.y - at.y } }
+    this.dragging = {
+      pointer,
+      grab: { x: pointer.x - at.x, y: pointer.y - at.y },
+      moved: true,
+      bubble: false,
+    }
     this.setDocked(false)
     if (this.docked || !this.shown) {
       this.dragging = null
@@ -440,6 +519,11 @@ export class SourceControlPanel {
       if (this.dropping) this.showDrop(null)
       return
     }
+    // The resting bubble pressed and let go without moving: a click, which leaves it be.
+    if (drag.bubble && !drag.moved && Date.now() - this.caughtAt >= CATCH_CLICK_MS) {
+      this.dragging = null
+      return
+    }
     const rect = this.floatingRect()
     this.dragging = null
     const side = this.dropping
@@ -457,6 +541,20 @@ export class SourceControlPanel {
     this.anchor = { ...corner, dx: PANEL_MARGIN, dy: PANEL_MARGIN }
     setPrefs({ scmCorner: corner })
     this.fly(rect, velocity, speed > THROW_SPEED ? SPRINGS.thrown : SPRINGS.default)
+  }
+
+  /**
+   * A bubble drag cut short (hidden, docked, another tab) leaves its anchor wherever the pointer
+   * had it, which only the bubble fits: it goes to the corner it's nearest instead.
+   */
+  private settleBubbleDrag() {
+    const drag = this.dragging
+    if (!drag?.bubble || !drag.moved) return
+    const [contentWidth, contentHeight] = this.tab.host.win.getContentSize()
+    const area = this.anchorArea(contentWidth, contentHeight)
+    const corner = landingCorner(this.floatingRect(false, 'bubble'), area, { x: 0, y: 0 })
+    this.anchor = { ...corner, dx: PANEL_MARGIN, dy: PANEL_MARGIN }
+    setPrefs({ scmCorner: corner })
   }
 
   private fly(from: Rect, velocity: Point, config: SpringConfig) {
@@ -530,6 +628,8 @@ export class SourceControlPanel {
       project: state.project?.name ?? null,
       side,
       docked: this.docked,
+      form: this.bubbled ? 'bubble' : 'panel',
+      corner: { x: this.anchor.x, y: this.anchor.y },
       grouped: this.grouped,
       trafficLights:
         IS_MAC &&
@@ -798,6 +898,7 @@ export class SourceControlPanel {
   }
 
   deactivate() {
+    this.settleBubbleDrag()
     this.dragging = null
     this.pull = null
     if (this.dropping) {
@@ -810,6 +911,7 @@ export class SourceControlPanel {
 
   dispose() {
     this.stopFlight()
+    this.settleForm('panel')
     this.watching?.off()
     this.watching = null
     if (this.poll) clearInterval(this.poll)
