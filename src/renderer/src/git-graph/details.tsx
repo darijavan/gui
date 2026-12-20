@@ -19,7 +19,7 @@ import {
 } from '../../../shared/source-control'
 import { gui } from '../lib/api'
 import { cn } from '../lib/cn'
-import { ChevronDown, ChevronRight, X } from '../lib/icons'
+import { ChevronDown, ChevronRight, List, ListTree, X } from '../lib/icons'
 import { trackDrag } from '../lib/pointer-drag'
 import { IconButton, Spinner } from '../lib/ui'
 import { DiffText } from '../source-control/diff-text'
@@ -30,10 +30,14 @@ import { RefLabel } from './ref-label'
 
 type Repo = Extract<ScmState, { kind: 'repo' }>
 
+/** How the changed files are drawn: in their folders, or one row each */
+export type FilesView = 'tree' | 'list'
+
 /**
- * The chosen commit, under the graph: who made it and when, its whole message, and the files
- * it changed, each opening to its diff. For Uncommitted Changes, the files the source control
- * panel lists. Its top edge drags to resize it.
+ * The chosen commit, open under its row in the graph as VS Code's Git Graph has it: who made
+ * it and when, its whole message, and the files it changed, each opening to its diff. For
+ * Uncommitted Changes, the files the source control panel lists. Its bottom edge drags to
+ * resize it.
  */
 export function Details({
   row,
@@ -41,8 +45,11 @@ export function Details({
   repo,
   refs,
   branch,
+  top,
   height,
   onResize,
+  view,
+  onView,
   onSelect,
   onMenu,
   listed,
@@ -54,8 +61,12 @@ export function Details({
   repo: Repo
   refs: GraphRef[]
   branch: string | null
+  /** Where it starts down the table: under its commit's row */
+  top: number
   height: number
   onResize: (height: number) => void
+  view: FilesView
+  onView: (view: FilesView) => void
   onSelect: (hash: string) => void
   onMenu: OpenMenu
   /** The commit is in the graph, to choose it there */
@@ -66,12 +77,14 @@ export function Details({
   return (
     <section
       aria-label={worktree ? 'Uncommitted changes' : `Commit ${row.hash.slice(0, 7)}`}
-      className="relative flex shrink-0 flex-col border-t-hairline border-line bg-surface"
-      style={{ height }}
+      // Set off from the commits around it by a firmer line each side, which light mode's close
+      // surfaces need.
+      className="absolute inset-x-0 flex border-t-hairline border-b-hairline border-line-strong bg-surface"
+      style={{ top, height }}
     >
       <div
         aria-hidden="true"
-        className="absolute inset-x-0 -top-1 z-sticky h-2 cursor-row-resize"
+        className="absolute inset-x-0 -bottom-1 z-sticky h-2 cursor-row-resize"
         onPointerDown={(event) => {
           if (event.button !== 0) return
           event.preventDefault()
@@ -79,33 +92,44 @@ export function Details({
           trackDrag(
             event,
             (_dx, dy) => {
-              at -= dy
+              at += dy
               onResize(at)
             },
             () => undefined,
           )
         }}
       />
-      <IconButton
-        size="sm"
-        label="Close details"
-        icon={X}
-        className="absolute top-2 right-2 z-sticky"
-        onClick={onClose}
-      />
       {worktree ? (
-        <Uncommitted repo={repo} />
+        <Uncommitted repo={repo} view={view} />
       ) : (
         <Commit
           hash={row.hash}
           color={color}
           refs={refs}
           branch={branch}
+          view={view}
           onSelect={onSelect}
           onMenu={onMenu}
           listed={listed}
         />
       )}
+      <div className="flex shrink-0 flex-col items-center gap-1 border-l-hairline border-line p-1">
+        <IconButton size="sm" label="Close details" icon={X} onClick={onClose} />
+        <IconButton
+          size="sm"
+          label="View as tree"
+          icon={ListTree}
+          pressed={view === 'tree'}
+          onClick={() => onView('tree')}
+        />
+        <IconButton
+          size="sm"
+          label="View as list"
+          icon={List}
+          pressed={view === 'list'}
+          onClick={() => onView('list')}
+        />
+      </div>
     </section>
   )
 }
@@ -115,6 +139,7 @@ function Commit({
   color,
   refs,
   branch,
+  view,
   onSelect,
   onMenu,
   listed,
@@ -123,6 +148,7 @@ function Commit({
   color: number
   refs: GraphRef[]
   branch: string | null
+  view: FilesView
   onSelect: (hash: string) => void
   onMenu: OpenMenu
   listed: (hash: string) => boolean
@@ -146,14 +172,14 @@ function Commit({
     )
   if (!details)
     return (
-      <p className="p-4 text-muted">
+      <p className="flex-1 p-4 text-muted">
         This commit can’t be read. It may be gone from the repository.
       </p>
     )
   const sameCommitter =
     details.committer === details.author && details.committerEmail === details.email
   return (
-    <div className="grid min-h-0 flex-1 grid-cols-[minmax(280px,2fr)_3fr]">
+    <div className="grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(280px,2fr)_3fr]">
       <div className="min-h-0 overflow-y-auto border-r-hairline border-line p-4 pr-3 scroll-stable">
         {refs.length > 0 && (
           <div className="mb-2 flex flex-wrap gap-1">
@@ -215,14 +241,18 @@ function Commit({
         </dl>
         <p className="mt-3 whitespace-pre-wrap break-words select-text">{details.message}</p>
       </div>
-      <div className="min-h-0 overflow-y-auto py-2 pr-10 scroll-stable">
+      <div className="min-h-0 overflow-y-auto py-2 pr-2 scroll-stable">
         <p className="px-3 pb-1 text-caption font-medium text-muted">
           {details.files.length + details.more === 1
             ? '1 file changed'
             : `${(details.files.length + details.more).toLocaleString()} files changed`}
           {details.parents.length > 1 && ' (against the first parent)'}
         </p>
-        <FileTree files={details.files} load={(path) => gui.graphDiff(details.hash, path)} />
+        <FileTree
+          files={details.files}
+          load={(path) => gui.graphDiff(details.hash, path)}
+          view={view}
+        />
         {details.more > 0 && (
           <p className="px-3 py-1 text-small text-muted">
             And {details.more.toLocaleString()} more.
@@ -239,9 +269,9 @@ const GROUPS: { group: ScmGroup; title: string }[] = [
   { group: 'changes', title: 'Changes' },
 ]
 
-function Uncommitted({ repo }: { repo: Repo }) {
+function Uncommitted({ repo, view }: { repo: Repo; view: FilesView }) {
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto py-2 pr-10 scroll-stable">
+    <div className="min-h-0 min-w-0 flex-1 overflow-y-auto py-2 pr-2 scroll-stable">
       {GROUPS.map(({ group, title }) => {
         const { files, more } = repo[group]
         if (!files.length) return null
@@ -254,6 +284,7 @@ function Uncommitted({ repo }: { repo: Repo }) {
               files={files}
               load={(path) => gui.graphWorktreeDiff(path, group)}
               version={repo.busy}
+              view={view}
             />
           </div>
         )
@@ -269,24 +300,34 @@ const INDENT = 12
 /** A folder's or file's row starts here: after the levels above it. */
 const rowStart = (depth: number) => 12 + depth * INDENT
 
-/** Changed files in their folders, every folder open. */
+/** Changed files: in their folders, every folder open, or (`list`) one row each. */
 export function FileTree<F extends ScmFile | GraphFile>({
   files,
   load,
   version,
+  view = 'tree',
 }: {
   files: F[]
   load: LoadDiff
   /** Read again when this changes (git finished something) */
   version?: unknown
+  view?: FilesView
 }) {
-  const tree = useMemo(() => fileTree(files), [files])
+  const tree = useMemo(() => (view === 'tree' ? fileTree(files) : null), [view, files])
   return (
     <ul>
-      <TreeNodes nodes={tree} depth={0} load={load} version={version} />
+      {tree ? (
+        <TreeNodes nodes={tree} depth={0} load={load} version={version} />
+      ) : (
+        files.map((file) => (
+          <FileRow key={fileKey(file)} file={file} load={() => load(file.path)} version={version} />
+        ))
+      )}
     </ul>
   )
 }
+
+const fileKey = (file: ScmFile) => `${file.from ?? ''}\0${file.path}`
 
 function TreeNodes({
   nodes,
@@ -304,7 +345,7 @@ function TreeNodes({
       <FolderRow key={node.path} folder={node} depth={depth} load={load} version={version} />
     ) : (
       <FileRow
-        key={`${node.file.from ?? ''}\0${node.file.path}`}
+        key={fileKey(node.file)}
         file={node.file}
         depth={depth}
         load={() => load(node.file.path)}
@@ -358,12 +399,15 @@ function FileRow({
   version,
 }: {
   file: ScmFile | GraphFile
-  depth: number
+  /** Its level in the tree; the list has none, and shows its folder instead */
+  depth?: number
   load: () => Promise<GraphDiff | ScmDiff | null>
   version: unknown
 }) {
   const [open, setOpen] = useState(false)
-  const name = file.path.slice(file.path.lastIndexOf('/') + 1)
+  const slash = file.path.lastIndexOf('/')
+  const name = file.path.slice(slash + 1)
+  const dir = depth === undefined && slash >= 0 ? file.path.slice(0, slash) : ''
   const code = SCM_CODES[file.code]
   const counts = 'added' in file ? file : null
   return (
@@ -374,11 +418,12 @@ function FileRow({
         title={file.from ? `${file.from} → ${file.path}` : file.path}
         className="flex h-6 items-center gap-1.5 pr-3 text-left outline-none hover:bg-hover focus-visible:bg-hover"
         // A file lines up with its folder's name, past where a chevron would be.
-        style={{ paddingLeft: rowStart(depth) + 18 }}
+        style={{ paddingLeft: depth === undefined ? 12 : rowStart(depth) + 18 }}
         onClick={() => setOpen(!open)}
       >
         <FileIcon name={name} />
         <span className={cn('truncate', file.code === 'D' && 'line-through')}>{name}</span>
+        {dir && <span className="min-w-0 truncate text-small text-subtle">{dir}</span>}
         <span className="flex-1" />
         {counts && counts.added !== null && (
           <span className="shrink-0 font-mono text-caption tabular-nums">

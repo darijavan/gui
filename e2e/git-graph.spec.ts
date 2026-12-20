@@ -69,6 +69,26 @@ test('the Git Graph shows the history, and a commit’s files and diffs', async 
   const details = graph.getByRole('region', { name: /^Commit / })
   await expect(details.getByText('1 file changed (against the first parent)')).toBeVisible()
   await expect(details.getByText('Merge notes', { exact: true })).toBeVisible()
+  // The details open right under the commit's row, and the commits after it move down.
+  const rowBox = await merge.boundingBox()
+  const detailsBox = await details.boundingBox()
+  const nextBox = await graph.getByRole('button', { name: /Add changes/ }).boundingBox()
+  expect(Math.abs((detailsBox?.y ?? 0) - ((rowBox?.y ?? 0) + (rowBox?.height ?? 0)))).toBeLessThan(
+    2,
+  )
+  expect(nextBox?.y ?? 0).toBeGreaterThanOrEqual(
+    (detailsBox?.y ?? 0) + (detailsBox?.height ?? 0) - 1,
+  )
+  // The files show as a tree or as a list, as chosen on the right.
+  await expect(details.getByRole('button', { name: 'View as tree' })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  )
+  await details.getByRole('button', { name: 'View as list' }).click()
+  await expect(details.getByRole('button', { name: 'View as list' })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  )
   await details.getByRole('button', { name: /NOTES\.md/ }).click()
   await expect(details.getByText('+A line from the branch.')).toBeVisible()
   await shot(graph, 'git-graph-details')

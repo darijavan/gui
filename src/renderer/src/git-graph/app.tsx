@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { GRAPH_PAGE, MAX_GRAPH_COMMITS } from '../../../shared/bounded'
 import {
   type GraphCommit,
@@ -24,11 +25,12 @@ import { useWindowTooltips } from '../lib/tooltips'
 import { Button, IconButton, Spinner, Switch } from '../lib/ui'
 import { IconThemeContext } from '../source-control/file-icon'
 import { BranchFilter } from './branch-filter'
-import { Details } from './details'
+import { Details, type FilesView } from './details'
 import { formatDate } from './format'
 import { GraphCell, graphWidth, ROW_HEIGHT } from './graph-cell'
 import { PromptDialog } from './prompt'
 import { RefLabel } from './ref-label'
+import { type Gap, rowAt, rowTop, tableHeight } from './rows'
 
 type Repo = Extract<ScmState, { kind: 'repo' }>
 
@@ -42,6 +44,16 @@ const OVERSCAN = 12
 /** The details pane's height, at first and at its smallest */
 const DETAILS_HEIGHT = 340
 const DETAILS_MIN = 160
+/** Tree or list, as last chosen in this window */
+const VIEW_KEY = 'gui:git-graph-files-view'
+
+function savedView(): FilesView {
+  try {
+    return localStorage.getItem(VIEW_KEY) === 'list' ? 'list' : 'tree'
+  } catch {
+    return 'tree'
+  }
+}
 
 /** A row of the table: a commit, or the Uncommitted Changes above HEAD. */
 type Row = GraphCommit
@@ -153,17 +165,26 @@ export function GitGraph() {
   const matchSet = useMemo(() => new Set(matches), [matches])
   const current = matches.length ? matches[Math.min(found, matches.length - 1)] : undefined
 
+  const [detailsHeight, setDetailsHeight] = useState(DETAILS_HEIGHT)
+  const [filesView, setFilesView] = useState(savedView)
+  const selectedIndex = selected ? rows.findIndex((row) => row.hash === selected) : -1
+  const selectedRow = rows[selectedIndex]
+  const gap: Gap | null = selectedRow ? { at: selectedIndex, height: detailsHeight } : null
+  const gapNow = useRef(gap)
+  gapNow.current = gap
+
   const table = useRef<HTMLDivElement>(null)
-  const reveal = useCallback((index: number) => {
+  /** Scrolls the least that brings `top` to `bottom` into sight, or else `top`. */
+  const reveal = useCallback((top: number, bottom: number) => {
     const box = table.current
     if (!box) return
-    const top = index * ROW_HEIGHT
+    if (bottom > box.scrollTop + box.clientHeight) box.scrollTop = bottom - box.clientHeight
     if (top < box.scrollTop) box.scrollTop = top
-    else if (top + ROW_HEIGHT > box.scrollTop + box.clientHeight)
-      box.scrollTop = top + ROW_HEIGHT - box.clientHeight
   }, [])
   useEffect(() => {
-    if (current !== undefined) reveal(current)
+    if (current === undefined) return
+    const top = rowTop(current, gapNow.current)
+    reveal(top, top + ROW_HEIGHT)
   }, [current, reveal])
   const step = (by: number) => {
     if (!matches.length) return
@@ -187,13 +208,19 @@ export function GitGraph() {
   }
 
   const select = (hash: string | null) => {
-    setSelected(hash)
+    // Drawn at once, so the scroll below lands before the next frame: details that closed
+    // above the view would otherwise pull the rows up for a frame.
+    flushSync(() => setSelected(hash))
     const index = hash ? rows.findIndex((row) => row.hash === hash) : -1
     if (index < 0) return
-    reveal(index)
+    // Its row and the details under it in sight, the row first. Its details don't move it.
+    const top = rowTop(index, null)
+    reveal(top, top + ROW_HEIGHT + detailsHeight)
     // Drawn once it's in sight: the keyboard follows it, so the arrows go on from there.
     requestAnimationFrame(() =>
-      table.current?.querySelector<HTMLElement>(`[data-row="${hash}"]`)?.focus(),
+      table.current
+        ?.querySelector<HTMLElement>(`[data-row="${hash}"]`)
+        ?.focus({ preventScroll: true }),
     )
   }
 
@@ -207,8 +234,6 @@ export function GitGraph() {
     if (row) select(row.hash)
   }
 
-  const [detailsHeight, setDetailsHeight] = useState(DETAILS_HEIGHT)
-  const selectedRow = selected ? rows.find((row) => row.hash === selected) : undefined
   const width = Math.min(MAX_GRAPH_WIDTH, graphWidth(layout.lanes))
 
   return (
@@ -350,6 +375,41 @@ export function GitGraph() {
               onSelect={(hash) => select(hash === selected ? null : hash)}
               onKeyDown={onTableKey}
               onMenu={openMenu}
+              gap={gap}
+              details={
+                selectedRow &&
+                gap && (
+                  <Details
+                    key={selectedRow.hash}
+                    row={selectedRow}
+                    color={layout.rows[selectedIndex]?.color ?? 0}
+                    repo={repo}
+                    refs={refsAt.get(selectedRow.hash) ?? []}
+                    branch={log?.branch ?? null}
+                    top={rowTop(gap.at, gap) + ROW_HEIGHT}
+                    height={detailsHeight}
+                    onResize={(height) =>
+                      setDetailsHeight(
+                        Math.max(
+                          DETAILS_MIN,
+                          Math.min(window.innerHeight - 160, Math.round(height)),
+                        ),
+                      )
+                    }
+                    view={filesView}
+                    onView={(next) => {
+                      setFilesView(next)
+                      try {
+                        localStorage.setItem(VIEW_KEY, next)
+                      } catch {}
+                    }}
+                    onSelect={(hash) => select(hash)}
+                    onMenu={openMenu}
+                    listed={(hash) => rows.some((row) => row.hash === hash)}
+                    onClose={() => setSelected(null)}
+                  />
+                )
+              }
               footer={
                 log?.more ? (
                   <div className="flex justify-center py-3">
@@ -372,26 +432,6 @@ export function GitGraph() {
                 ) : null
               }
             />
-            {selectedRow && (
-              <Details
-                key={selectedRow.hash}
-                row={selectedRow}
-                color={layout.rows[rows.indexOf(selectedRow)]?.color ?? 0}
-                repo={repo}
-                refs={refsAt.get(selectedRow.hash) ?? []}
-                branch={log?.branch ?? null}
-                height={detailsHeight}
-                onResize={(height) =>
-                  setDetailsHeight(
-                    Math.max(DETAILS_MIN, Math.min(window.innerHeight - 160, Math.round(height))),
-                  )
-                }
-                onSelect={(hash) => select(hash)}
-                onMenu={openMenu}
-                listed={(hash) => rows.some((row) => row.hash === hash)}
-                onClose={() => setSelected(null)}
-              />
-            )}
           </>
         )}
       </div>
@@ -414,7 +454,10 @@ function notRepo(scm: ScmState) {
   return 'This folder isn’t a git repository.'
 }
 
-/** The commits, drawn only as far as they're in sight: a long history scrolls as fast as a short one. */
+/**
+ * The commits, drawn only as far as they're in sight: a long history scrolls as fast as a
+ * short one. The chosen commit's details open under its row (`gap`), pushing the rest down.
+ */
 function Table({
   tableRef,
   rows,
@@ -429,6 +472,8 @@ function Table({
   onSelect,
   onKeyDown,
   onMenu,
+  gap,
+  details,
   footer,
 }: {
   tableRef: React.RefObject<HTMLDivElement | null>
@@ -444,6 +489,8 @@ function Table({
   onSelect: (hash: string) => void
   onKeyDown: (event: React.KeyboardEvent) => void
   onMenu: OpenMenu
+  gap: Gap | null
+  details: React.ReactNode
   footer: React.ReactNode
 }) {
   const [view, setView] = useState({ top: 0, height: 800 })
@@ -460,13 +507,13 @@ function Table({
       box.removeEventListener('scroll', update)
     }
   }, [tableRef])
-  const first = Math.max(0, Math.floor(view.top / ROW_HEIGHT) - OVERSCAN)
-  const last = Math.min(rows.length, Math.ceil((view.top + view.height) / ROW_HEIGHT) + OVERSCAN)
+  const first = Math.max(0, rowAt(view.top, gap) - OVERSCAN)
+  const last = Math.min(rows.length, rowAt(view.top + view.height, gap) + 1 + OVERSCAN)
   const template = columns(width)
 
   return (
     <div ref={tableRef} className="min-h-0 flex-1 overflow-y-auto scroll-stable">
-      <div className="relative" style={{ height: rows.length * ROW_HEIGHT }}>
+      <div className="relative" style={{ height: tableHeight(rows.length, gap) }}>
         {rows.slice(first, last).map((row, i) => {
           const index = first + i
           const graph = layout.rows[index]
@@ -494,7 +541,11 @@ function Table({
                       ? 'bg-warning-soft/50 hover:bg-hover'
                       : 'hover:bg-hover',
               )}
-              style={{ top: index * ROW_HEIGHT, height: ROW_HEIGHT, gridTemplateColumns: template }}
+              style={{
+                top: rowTop(index, gap),
+                height: ROW_HEIGHT,
+                gridTemplateColumns: template,
+              }}
             >
               <span className="overflow-hidden">
                 {graph && (
@@ -534,6 +585,7 @@ function Table({
             </button>
           )
         })}
+        {details}
       </div>
       {footer}
     </div>

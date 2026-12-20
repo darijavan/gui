@@ -35,3 +35,17 @@ test('a commit’s files show as a tree of their folders', () => {
   // In the tree, a file's folder is its row above, not text beside its name.
   expect(text).not.toContain('src/main')
 })
+
+// As a list, each file is one row in the commit's order, its folder beside its name
+test('as a list, a commit’s files show flat, each with its folder', () => {
+  const html = renderToStaticMarkup(
+    <FileTree
+      files={['src/main/a.ts', 'README.md'].map(file)}
+      load={() => Promise.resolve(null)}
+      view="list"
+    />,
+  )
+  const text = html.replace(/<[^>]+>/g, '\n').replace(/\n+/g, '|')
+  expect(text).toContain('|a.ts|src/main|+3| |−1|M|README.md|')
+  expect(html).not.toContain('aria-expanded="true"')
+})

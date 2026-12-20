@@ -119,6 +119,8 @@ export const FolderPlus = icon(SYMBOLS.FolderPlus, Lucide.FolderPlus)
 export const GitBranch = icon(SYMBOLS.GitBranch, Lucide.GitBranch)
 // Lucide's: the system has no commit graph, and its branch arrow is GitBranch's already.
 export const GitGraph: IconComponent = Lucide.GitGraph
+export const List: IconComponent = Lucide.List
+export const ListTree: IconComponent = Lucide.ListTree
 export const GitCommit: IconComponent = Lucide.GitCommitHorizontal
 export const Globe = icon(SYMBOLS.Globe, Lucide.Globe)
 // Lucide's dotted grip: the system's line.3.horizontal reads as a menu, not a drag handle.
