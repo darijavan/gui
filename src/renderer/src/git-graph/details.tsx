@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   type CommitDetails,
   type GraphCommit,
@@ -8,19 +8,22 @@ import {
   WORKTREE,
 } from '../../../shared/git-graph'
 import {
+  fileTree,
   SCM_CODES,
   type ScmDiff,
   type ScmFile,
+  type ScmFolder,
   type ScmGroup,
   type ScmState,
+  type ScmTreeNode,
 } from '../../../shared/source-control'
 import { gui } from '../lib/api'
 import { cn } from '../lib/cn'
-import { X } from '../lib/icons'
+import { ChevronDown, ChevronRight, X } from '../lib/icons'
 import { trackDrag } from '../lib/pointer-drag'
 import { IconButton, Spinner } from '../lib/ui'
 import { DiffText } from '../source-control/diff-text'
-import { FileIcon } from '../source-control/file-icon'
+import { FileIcon, FolderIcon } from '../source-control/file-icon'
 import type { OpenMenu } from './app'
 import { formatDate } from './format'
 import { RefLabel } from './ref-label'
@@ -219,15 +222,7 @@ function Commit({
             : `${(details.files.length + details.more).toLocaleString()} files changed`}
           {details.parents.length > 1 && ' (against the first parent)'}
         </p>
-        <ul>
-          {details.files.map((file) => (
-            <FileRow
-              key={file.path}
-              file={file}
-              load={() => gui.graphDiff(details.hash, file.path)}
-            />
-          ))}
-        </ul>
+        <FileTree files={details.files} load={(path) => gui.graphDiff(details.hash, path)} />
         {details.more > 0 && (
           <p className="px-3 py-1 text-small text-muted">
             And {details.more.toLocaleString()} more.
@@ -255,16 +250,11 @@ function Uncommitted({ repo }: { repo: Repo }) {
             <p className="px-3 pb-1 text-caption font-medium text-muted">
               {title} ({(files.length + more).toLocaleString()})
             </p>
-            <ul>
-              {files.map((file) => (
-                <FileRow
-                  key={file.path}
-                  file={file}
-                  load={() => gui.graphWorktreeDiff(file.path, group)}
-                  version={repo.busy}
-                />
-              ))}
-            </ul>
+            <FileTree
+              files={files}
+              load={(path) => gui.graphWorktreeDiff(path, group)}
+              version={repo.busy}
+            />
           </div>
         )
       })}
@@ -272,21 +262,108 @@ function Uncommitted({ repo }: { repo: Repo }) {
   )
 }
 
+type LoadDiff = (path: string) => Promise<GraphDiff | ScmDiff | null>
+
+/** Each level of the tree, in px, as the source control panel indents it */
+const INDENT = 12
+/** A folder's or file's row starts here: after the levels above it. */
+const rowStart = (depth: number) => 12 + depth * INDENT
+
+/** Changed files in their folders, every folder open. */
+export function FileTree<F extends ScmFile | GraphFile>({
+  files,
+  load,
+  version,
+}: {
+  files: F[]
+  load: LoadDiff
+  /** Read again when this changes (git finished something) */
+  version?: unknown
+}) {
+  const tree = useMemo(() => fileTree(files), [files])
+  return (
+    <ul>
+      <TreeNodes nodes={tree} depth={0} load={load} version={version} />
+    </ul>
+  )
+}
+
+function TreeNodes({
+  nodes,
+  depth,
+  load,
+  version,
+}: {
+  nodes: ScmTreeNode<ScmFile | GraphFile>[]
+  depth: number
+  load: LoadDiff
+  version: unknown
+}) {
+  return nodes.map((node) =>
+    node.kind === 'folder' ? (
+      <FolderRow key={node.path} folder={node} depth={depth} load={load} version={version} />
+    ) : (
+      <FileRow
+        key={`${node.file.from ?? ''}\0${node.file.path}`}
+        file={node.file}
+        depth={depth}
+        load={() => load(node.file.path)}
+        version={version}
+      />
+    ),
+  )
+}
+
+function FolderRow({
+  folder,
+  depth,
+  load,
+  version,
+}: {
+  folder: ScmFolder<ScmFile | GraphFile>
+  depth: number
+  load: LoadDiff
+  version: unknown
+}) {
+  const [open, setOpen] = useState(true)
+  const Chevron = open ? ChevronDown : ChevronRight
+  return (
+    <li className="flex flex-col">
+      <button
+        type="button"
+        aria-expanded={open}
+        title={folder.path}
+        className="flex h-6 items-center gap-1 pr-3 text-left outline-none hover:bg-hover focus-visible:bg-hover"
+        style={{ paddingLeft: rowStart(depth) }}
+        onClick={() => setOpen(!open)}
+      >
+        <Chevron className="size-3.5 shrink-0 text-muted" aria-hidden="true" />
+        <FolderIcon name={folder.name} open={open} />
+        <span className="truncate">{folder.name}</span>
+      </button>
+      {open && (
+        <ul>
+          <TreeNodes nodes={folder.children} depth={depth + 1} load={load} version={version} />
+        </ul>
+      )}
+    </li>
+  )
+}
+
 /** A changed file, opening to its diff under it. */
 function FileRow({
   file,
+  depth,
   load,
   version,
 }: {
   file: ScmFile | GraphFile
+  depth: number
   load: () => Promise<GraphDiff | ScmDiff | null>
-  /** Read again when this changes (git finished something) */
-  version?: unknown
+  version: unknown
 }) {
   const [open, setOpen] = useState(false)
-  const slash = file.path.lastIndexOf('/')
-  const name = file.path.slice(slash + 1)
-  const dir = slash >= 0 ? file.path.slice(0, slash) : ''
+  const name = file.path.slice(file.path.lastIndexOf('/') + 1)
   const code = SCM_CODES[file.code]
   const counts = 'added' in file ? file : null
   return (
@@ -295,12 +372,13 @@ function FileRow({
         type="button"
         aria-expanded={open}
         title={file.from ? `${file.from} → ${file.path}` : file.path}
-        className="flex h-6 items-center gap-1.5 px-3 text-left outline-none hover:bg-hover focus-visible:bg-hover"
+        className="flex h-6 items-center gap-1.5 pr-3 text-left outline-none hover:bg-hover focus-visible:bg-hover"
+        // A file lines up with its folder's name, past where a chevron would be.
+        style={{ paddingLeft: rowStart(depth) + 18 }}
         onClick={() => setOpen(!open)}
       >
         <FileIcon name={name} />
         <span className={cn('truncate', file.code === 'D' && 'line-through')}>{name}</span>
-        {dir && <span className="min-w-0 truncate text-small text-subtle">{dir}</span>}
         <span className="flex-1" />
         {counts && counts.added !== null && (
           <span className="shrink-0 font-mono text-caption tabular-nums">

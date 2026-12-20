@@ -299,32 +299,32 @@ export const SCM_CODES: Record<ScmCode, { letter: string; word: string; tone: st
 }
 
 /** A folder of changed files, as the tree view draws it. */
-export interface ScmFolder {
+export interface ScmFolder<F extends ScmFile = ScmFile> {
   kind: 'folder'
   /** As shown: one folder's name, or a chain of folders with one child each ("src/main") */
   name: string
   /** From the top of the work tree */
   path: string
-  children: ScmTreeNode[]
+  children: ScmTreeNode<F>[]
   /** Every file in it, however deep: what its actions act on */
   paths: string[]
 }
 
-export type ScmTreeNode = ScmFolder | { kind: 'file'; file: ScmFile }
+export type ScmTreeNode<F extends ScmFile = ScmFile> = ScmFolder<F> | { kind: 'file'; file: F }
 
 /**
  * A group's files in their folders, as VS Code's tree view has them: folders before files,
  * each by name, and a folder with only one folder in it drawn as one row with its child.
  */
-export function fileTree(files: ScmFile[]): ScmTreeNode[] {
-  const root: ScmFolder = { kind: 'folder', name: '', path: '', children: [], paths: [] }
-  const folders = new Map<string, ScmFolder>([['', root]])
-  const folderAt = (path: string): ScmFolder => {
+export function fileTree<F extends ScmFile>(files: F[]): ScmTreeNode<F>[] {
+  const root: ScmFolder<F> = { kind: 'folder', name: '', path: '', children: [], paths: [] }
+  const folders = new Map<string, ScmFolder<F>>([['', root]])
+  const folderAt = (path: string): ScmFolder<F> => {
     const known = folders.get(path)
     if (known) return known
     const slash = path.lastIndexOf('/')
     const parent = folderAt(slash < 0 ? '' : path.slice(0, slash))
-    const folder: ScmFolder = {
+    const folder: ScmFolder<F> = {
       kind: 'folder',
       name: path.slice(slash + 1),
       path,
@@ -349,11 +349,11 @@ export function fileTree(files: ScmFile[]): ScmTreeNode[] {
 
 const nodeName = (node: ScmTreeNode) => (node.kind === 'folder' ? node.name : node.file.path)
 
-function arrange(folder: ScmFolder, top = false): ScmFolder {
+function arrange<F extends ScmFile>(folder: ScmFolder<F>, top = false): ScmFolder<F> {
   let node = folder
   // A chain of folders with one folder each is one row: "src/main". Not the top: it's no row.
   while (!top && node.children.length === 1 && node.children[0]?.kind === 'folder') {
-    const only = node.children[0] as ScmFolder
+    const only = node.children[0] as ScmFolder<F>
     node = { ...only, name: `${node.name}/${only.name}` }
   }
   const children = node.children
