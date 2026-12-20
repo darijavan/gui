@@ -277,7 +277,9 @@ export function GitGraph() {
                 placeholder="Find"
                 value={find}
                 className="w-56"
-                leading={<Search className="ml-2 size-3.5 shrink-0 text-subtle" aria-hidden />}
+                leading={
+                  <Search className="mr-1.5 ml-2 size-3.5 shrink-0 text-subtle" aria-hidden />
+                }
                 trailing={
                   find ? (
                     <span className="flex shrink-0 items-center gap-0.5 pr-1 text-caption text-muted tabular-nums">
